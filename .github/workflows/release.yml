@@ -5,7 +5,8 @@ name: CI & Release
 # Conventional Commits via semantic-release (release.config.mjs,
 # scripts/release.mjs). The planned version is baked into every binary
 # (build.rs) before the release is tagged, and the Windows and Linux builds are
-# attached to the GitHub release.
+# attached to the GitHub release. Both builds run the `--heic-only` smoke test on
+# their package folder first: on Windows it proves the bundled libheif DLLs load.
 
 on:
   pull_request:
@@ -32,6 +33,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install libheif
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libheif-dev libheif-plugin-libde265
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -76,9 +81,13 @@ jobs:
           - target: windows-x86_64
             os: windows-latest
             exe: warehouse-delivery-proof.exe
+            # Shipped side by side in the zip; libheif is loaded from the exe's folder.
+            files: warehouse-delivery-proof.exe heif.dll libde265.dll sample.heic
           - target: linux-x86_64
             os: ubuntu-latest
             exe: warehouse-delivery-proof
+            # Links against the system libheif.
+            files: warehouse-delivery-proof sample.heic
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -87,20 +96,76 @@ jobs:
       APP_VERSION: ${{ needs.plan.outputs.version }}
       APP_COMMIT: ${{ github.sha }}
       APP_BUILD_DATE: ${{ needs.plan.outputs.date }}
+      # libheif on Windows, found by libheif-sys through vcpkg-rs: decoder only
+      # (libheif's default `hevc` feature is the x265 encoder), release only.
+      VCPKG_ROOT: C:\vcpkg
+      VCPKG_TRIPLET: x64-windows-release
+      VCPKGRS_TRIPLET: x64-windows-release
+      VCPKGRS_DYNAMIC: "1"
+      VCPKG_PACKAGES: libheif[core,libde265]
+      VCPKG_CACHE_NAME: libheif-core-libde265 # cache keys may not contain commas
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.vcpkg-bincache,readwrite
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+
+      - name: Install libheif (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libheif-dev libheif-plugin-libde265
+      - name: Prepare vcpkg binary cache
+        id: vcpkg
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.vcpkg-bincache"
+          echo "rev=$(git -C "$VCPKG_ROOT" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Cache vcpkg binaries
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: .vcpkg-bincache
+          key: vcpkg-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_CACHE_NAME }}-${{ steps.vcpkg.outputs.rev }}
+          restore-keys: |
+            vcpkg-${{ env.VCPKG_TRIPLET }}-${{ env.VCPKG_CACHE_NAME }}-
+            vcpkg-${{ env.VCPKG_TRIPLET }}-
+      - name: Install libheif (Windows, vcpkg)
+        if: runner.os == 'Windows'
+        run: vcpkg install "$VCPKG_PACKAGES" --triplet "$VCPKG_TRIPLET"
+
       - name: Build release binary
         run: cargo build --release --locked
 
+      # The package folder holds exactly what ships. The Windows exe needs the
+      # libheif DLLs beside it to start at all, so it is only run from there.
+      - name: Stage package folder
+        run: |
+          mkdir -p package
+          cp "target/release/${{ matrix.exe }}" assets/sample.heic package/
+          if [[ $RUNNER_OS == Windows ]]; then
+            vcpkg_bin="$(cygpath -u "$VCPKG_ROOT")/installed/$VCPKG_TRIPLET/bin"
+            cp "$vcpkg_bin/heif.dll" "$vcpkg_bin/libde265.dll" package/
+          fi
+          ls -la package
+
       - name: Check embedded version
         run: |
-          out=$("target/release/${{ matrix.exe }}" --version)
+          out=$("package/${{ matrix.exe }}" --version)
           echo "$out"
           [[ $out == "warehouse-delivery-proof $APP_VERSION "* ]] || { echo "::error::binary reports '$out', expected $APP_VERSION"; exit 1; }
+
+      # Run from another folder: the exe must find sample.heic (and on Windows
+      # the DLLs) next to itself, as on a staff PC.
+      - name: HEIC smoke test from the package folder
+        run: |
+          mkdir -p smoke
+          cd smoke
+          "../package/${{ matrix.exe }}" --heic-only sample.heic smoke.jpg
+          magic=$(head -c 3 smoke.jpg | od -An -tx1 | tr -d ' \n')
+          [[ $magic == ffd8ff ]] || { echo "::error::--heic-only did not write a JPEG (starts with '$magic')"; exit 1; }
 
       - name: Check Windows file properties
         if: runner.os == 'Windows'
@@ -114,11 +179,19 @@ jobs:
         run: |
           mkdir -p dist
           base="warehouse-delivery-proof-${{ matrix.target }}-${APP_VERSION}"
+          files=(${{ matrix.files }})
           if [[ $RUNNER_OS == Windows ]]; then
-            7z a "dist/$base.zip" "./target/release/${{ matrix.exe }}"
+            # Zip from inside the folder: Git Bash would mangle a `dir/*` argument to 7-Zip.
+            (cd package && 7z a "../dist/$base.zip" "${files[@]}")
+            listing=$(7z l -slt "dist/$base.zip" | tr -d '\r' | sed -n 's/^Path = //p')
           else
-            tar -czf "dist/$base.tar.gz" -C target/release "${{ matrix.exe }}"
+            tar -czf "dist/$base.tar.gz" -C package "${files[@]}"
+            listing=$(tar -tzf "dist/$base.tar.gz")
           fi
+          echo "$listing"
+          for f in "${files[@]}"; do
+            grep -qxF "$f" <<< "$listing" || { echo "::error::$f is missing from the $base archive"; exit 1; }
+          done
           ls -la dist
           echo "Built **$base** ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
 
