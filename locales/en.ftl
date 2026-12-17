@@ -8,6 +8,8 @@ language-english = English
 ## Tray menu
 tray-show = Show window
 tray-quit = Quit
+# Tooltip while uploads are stopped by a problem staff must fix.
+tray-tooltip-problem = { $app }: uploads stopped. { $problem }
 
 ## Main window
 window-close-hint = Closing this window doesn't stop { $app }; it keeps running in the tray. Choose "{ tray-quit }" in the tray menu to exit.
@@ -27,6 +29,8 @@ error-preferences-save = The language choice could not be saved: { $detail }
 upload-heading = Upload
 upload-now-button = Upload now
 upload-now-running = Uploading…
+# Shown at the top of the window until a pass succeeds again.
+upload-stopped = Uploads have stopped until this is fixed: { $problem }
 upload-result-nothing-pending = Nothing to upload: every photo is already in Discord.
 upload-result-uploaded = Uploaded { $photos ->
     [one] 1 photo

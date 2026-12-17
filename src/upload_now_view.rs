@@ -44,14 +44,26 @@ impl UploadNowView {
             let pass = cx
                 .background_executor()
                 .spawn(async move { make_engine().and_then(|engine| engine.upload_pass()) });
-            let (notice, photo_errors) = match pass.await {
-                Ok(report) => (report.notice(), report.photo_errors),
-                Err(error) => (error.notice().clone(), Vec::new()),
-            };
+            let outcome = pass.await;
             this.update(cx, |view, cx| {
                 view.running = false;
-                view.result = Some(notice);
-                view.photo_errors = photo_errors;
+                view.result = match &outcome {
+                    Ok(report) => Some(report.notice()),
+                    // The window shows it at the top until a pass succeeds.
+                    Err(error) if error.needs_staff() => None,
+                    Err(error) => Some(error.notice().clone()),
+                };
+                view.photo_errors = match &outcome {
+                    Ok(report) => report.photo_errors.clone(),
+                    Err(_) => Vec::new(),
+                };
+                match outcome {
+                    Ok(_) => crate::shell::set_upload_problem(None, cx),
+                    Err(error) if error.needs_staff() => {
+                        crate::shell::set_upload_problem(Some(error.notice().clone()), cx)
+                    }
+                    Err(_) => {}
+                }
                 cx.notify();
             })
             .ok();

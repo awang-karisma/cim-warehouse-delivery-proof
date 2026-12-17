@@ -18,6 +18,7 @@ use gpui_kit::{
 use crate::build_info::DISPLAY_NAME;
 use crate::i18n::{Language, Message, Translator, system_language};
 use crate::preferences::{self, Preferences};
+use warehouse_delivery_proof::notice::Notice;
 
 pub struct Options {
     /// Start with only the tray icon, no window (start-on-boot).
@@ -45,6 +46,7 @@ pub fn run(options: Options) {
                 opening: false,
                 preferences_path,
                 last_error: None,
+                upload_problem: None,
             });
             cx.on_window_closed(|cx, closed| {
                 let shell = cx.global_mut::<Shell>();
@@ -74,6 +76,10 @@ struct Shell {
     preferences_path: Option<PathBuf>,
     /// The last error to show in the window, e.g. the language choice not saving.
     last_error: Option<Message>,
+    /// Why uploads stopped, when staff must fix it (a rejected token, a
+    /// missing permission, a deleted Proof Forum…). Shown in the window and
+    /// the tray tooltip until a pass succeeds.
+    upload_problem: Option<Notice>,
 }
 
 impl Global for Shell {}
@@ -121,6 +127,24 @@ fn set_language(language: Language, cx: &mut App) {
 
     tray::retranslate(cx);
     cx.refresh_windows();
+}
+
+/// Records why uploads stopped (`None` once a pass succeeds) and updates the
+/// window and tray tooltip.
+pub fn set_upload_problem(problem: Option<Notice>, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    if shell.upload_problem == problem {
+        return;
+    }
+    shell.upload_problem = problem;
+    tray::retranslate(cx);
+    cx.refresh_windows();
+}
+
+/// The problem that stopped uploads, translated, for the window and tray.
+fn upload_problem(cx: &App) -> Option<SharedString> {
+    let problem = cx.global::<Shell>().upload_problem.as_ref()?;
+    Some(cx.message(&Message::from(problem)))
 }
 
 /// Brings the existing window to the front, or opens it if there is none.

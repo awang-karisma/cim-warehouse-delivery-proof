@@ -76,6 +76,9 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = cx.global::<Shell>().last_error.clone();
+        let upload_problem = super::upload_problem(cx).map(|problem| {
+            cx.message(&Message::new("upload-stopped").arg("problem", problem.as_ref()))
+        });
         let hint = cx.message(&Message::new("window-close-hint").arg("app", DISPLAY_NAME));
         v_flex()
             .size_full()
@@ -86,6 +89,7 @@ impl Render for MainWindow {
             .child(div().text_xl().child(DISPLAY_NAME))
             .child(Label::new(hint).text_color(cx.theme().muted_foreground))
             .children(error.map(|e| Label::new(cx.message(&e)).text_color(cx.theme().danger)))
+            .children(upload_problem.map(|p| Label::new(p).text_color(cx.theme().danger)))
             .child(self.upload_section(cx))
             .child(self.language_section(cx))
             .child(self.about_section(cx))

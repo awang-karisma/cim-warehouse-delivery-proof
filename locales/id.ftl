@@ -8,6 +8,8 @@ language-english = English
 ## Tray menu
 tray-show = Tampilkan jendela
 tray-quit = Keluar
+# Tooltip selama unggahan dihentikan oleh masalah yang harus diperbaiki staf.
+tray-tooltip-problem = { $app }: unggahan berhenti. { $problem }
 
 ## Main window
 window-close-hint = Menutup jendela ini tidak menghentikan { $app }; aplikasi tetap berjalan di tray. Pilih "{ tray-quit }" di menu tray untuk keluar.
@@ -27,6 +29,8 @@ error-preferences-save = Pilihan bahasa tidak dapat disimpan: { $detail }
 upload-heading = Unggah
 upload-now-button = Unggah sekarang
 upload-now-running = Mengunggah…
+# Tampil di atas jendela sampai unggahan berhasil lagi.
+upload-stopped = Unggahan berhenti sampai masalah ini diperbaiki: { $problem }
 upload-result-nothing-pending = Tidak ada yang perlu diunggah: semua foto sudah ada di Discord.
 upload-result-uploaded = { $photos } foto dari { $deliveries } pengiriman berhasil diunggah.
 upload-result-with-failures = { $photos } foto dari { $deliveries } pengiriman berhasil diunggah; { $failed } foto gagal diunggah (lihat di bawah).

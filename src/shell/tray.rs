@@ -13,6 +13,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use super::Translate;
 use crate::build_info::DISPLAY_NAME;
+use crate::i18n::Message;
 
 const SHOW_ID: &str = "show";
 const QUIT_ID: &str = "quit";
@@ -33,7 +34,7 @@ pub fn start(cx: &mut App) {
         Ok(tray) => cx.set_global(tray),
         // Without a tray the window can't be reopened once closed, but the app
         // is still usable while it's open. Logged for the maintainer.
-        Err(err) => eprintln!("cannot create the tray icon: {err}"),
+        Err(err) => log::error!("cannot create the tray icon: {err}"),
     }
 
     cx.spawn(async move |cx| {
@@ -63,10 +64,45 @@ pub fn retranslate(cx: &mut App) {
     if let Some(tray) = cx.try_global::<Tray>() {
         tray.show.set_text(show);
         tray.quit.set_text(quit);
-        if let Err(err) = tray.icon.set_tooltip(Some(DISPLAY_NAME)) {
-            eprintln!("cannot set the tray tooltip: {err}");
+        if let Err(err) = tray.icon.set_tooltip(Some(tooltip(cx))) {
+            log::warn!("cannot set the tray tooltip: {err}");
         }
     }
+}
+
+/// The app's name, or why uploads stopped.
+fn tooltip(cx: &App) -> String {
+    match super::upload_problem(cx) {
+        Some(problem) => fit_tooltip(
+            &cx.message(
+                &Message::new("tray-tooltip-problem")
+                    .arg("app", DISPLAY_NAME)
+                    .arg("problem", problem.as_ref()),
+            ),
+        ),
+        None => DISPLAY_NAME.to_owned(),
+    }
+}
+
+/// Windows shows at most 127 UTF-16 units of a tray tooltip (and `tray-icon`
+/// drops the terminator of a longer one), so longer text is cut with "…".
+fn fit_tooltip(text: &str) -> String {
+    const MAX_UNITS: usize = 127;
+    if text.encode_utf16().count() <= MAX_UNITS {
+        return text.to_owned();
+    }
+    let mut fitted = String::new();
+    let mut units = 1; // the ellipsis
+    for c in text.chars() {
+        units += c.len_utf16();
+        if units > MAX_UNITS {
+            break;
+        }
+        fitted.push(c);
+    }
+    fitted.truncate(fitted.trim_end().len());
+    fitted.push('…');
+    fitted
 }
 
 fn build(cx: &App) -> Result<Tray, Box<dyn std::error::Error>> {
@@ -133,4 +169,23 @@ fn distance_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
     (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_tooltip;
+
+    #[test]
+    fn a_short_tooltip_is_kept() {
+        assert_eq!(fit_tooltip("Bukti Kirim"), "Bukti Kirim");
+    }
+
+    #[test]
+    fn a_long_tooltip_is_cut_to_what_windows_shows() {
+        let long = "Bukti Kirim: unggahan berhenti. ".repeat(10);
+        let fitted = fit_tooltip(&long);
+        assert!(fitted.encode_utf16().count() <= 127, "{fitted}");
+        assert!(fitted.ends_with('…'), "{fitted}");
+        assert!(long.starts_with(fitted.trim_end_matches('…')));
+    }
 }
