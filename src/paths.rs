@@ -15,10 +15,6 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// The folder holding the executable, where bundled files ship.
-#[allow(
-    dead_code,
-    reason = "the first bundled file arrives with the HEIC sample (ticket 02)"
-)]
 pub fn bundle_dir() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     Ok(exe

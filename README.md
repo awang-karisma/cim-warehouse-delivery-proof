@@ -8,9 +8,21 @@ The app lives in the system tray. Closing its window hides it to the tray; "Quit
 cargo run                        # tray icon and main window
 cargo run -- --start-hidden      # tray icon only (start-on-boot)
 cargo run -- --version           # warehouse-delivery-proof 0.0.0-dev (commit unknown)
+cargo run -- --heic-only assets/sample.heic out.jpg   # HEIC → quality-85 JPEG, then exit
 ```
 
 On Linux the build needs the libxcb and libxkbcommon development packages (see the CI workflow), and the tray needs a desktop with a StatusNotifierItem host.
+
+`--heic-only IN OUT` is the HEIC smoke test: it converts one photo with no window or tray and exits non-zero on failure. A relative `IN` that doesn't exist in the working directory is looked up next to the executable, where release packages ship `sample.heic`; CI runs `--heic-only sample.heic smoke.jpg` from outside the package folder before anything is published.
+
+## HEIC and libheif
+
+HEIC photos are decoded by the native [libheif](https://github.com/strukturag/libheif) library with the [libde265](https://github.com/strukturag/libde265) HEVC decoder, through [`libheif-rs`](https://crates.io/crates/libheif-rs).
+
+- **Linux:** install libheif 1.17 or later with its libde265 plugin to build and run (Debian/Ubuntu: `libheif-dev libheif-plugin-libde265`; Arch: `libheif`).
+- **Windows:** CI installs `libheif[core,libde265]` with vcpkg on the `x64-windows-release` triplet (decoder only, release only) and ships `heif.dll` and `libde265.dll` next to the exe. To build locally, do the same and set `VCPKG_ROOT`, `VCPKGRS_TRIPLET=x64-windows-release` and `VCPKGRS_DYNAMIC=1`; the exe only starts with the two DLLs beside it or on `PATH`.
+
+**Licences:** libheif and libde265 are licensed under the LGPL (libheif LGPL-3.0, libde265 LGPL-3.0). They are not compiled into the executable: the Windows build ships them unmodified as the separate DLLs `heif.dll` and `libde265.dll`, which can be replaced with other compatible builds, and the Linux build uses the system's libheif.
 
 ## Translation
 
@@ -34,7 +46,7 @@ Release rules: `!` or `BREAKING CHANGE:` → major; `feat` → minor; `fix`, `pe
 
 [`build.rs`](build.rs) reads `APP_VERSION`, `APP_COMMIT` and `APP_BUILD_DATE` (set by CI from the release plan) into [`src/build_info.rs`](src/build_info.rs); local builds report `0.0.0-dev`. A non-semver `APP_VERSION` fails the build. On Windows the same version is written into the `.exe` file properties (**Properties → Details**: Product version, File version) through [`winresource`](https://crates.io/crates/winresource). CI checks both `--version` and the Windows Product version against the planned version before anything is tagged, and the release config refuses to publish a version other than the one built.
 
-Release assets are named `warehouse-delivery-proof-<os>-<arch>-<version>`: `warehouse-delivery-proof-windows-x86_64-<version>.zip` and `warehouse-delivery-proof-linux-x86_64-<version>.tar.gz`. The planned Windows installer and Linux AppImage replace these once the app exists.
+Release assets are named `warehouse-delivery-proof-<os>-<arch>-<version>`: `warehouse-delivery-proof-windows-x86_64-<version>.zip` (the exe, `heif.dll`, `libde265.dll` and `sample.heic`) and `warehouse-delivery-proof-linux-x86_64-<version>.tar.gz` (the binary and `sample.heic`). CI checks each archive's listing for those files. The planned Windows installer and Linux AppImage replace these once the app exists.
 
 ### One-time repository setup
 
