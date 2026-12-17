@@ -4,6 +4,11 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
+# Pinned exactly (see .scratch/delivery-proof/prototype-tray-heic-findings.md). Native
+# libheif comes from the system package on Linux and from vcpkg DLLs on Windows. `v1_17`
+# instead of the default `latest` (1.23) so Ubuntu's older libheif-dev links too.
+libheif-rs = { version = "=3.0.0", default-features = false, features = ["image", "v1_17"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 
 [build-dependencies]
 winresource = "0.1.34"
