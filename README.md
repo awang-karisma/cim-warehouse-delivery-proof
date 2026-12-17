@@ -35,3 +35,30 @@ Release assets are named `warehouse-delivery-proof-<os>-<arch>-<version>`: `ware
    ```
 
 3. For protected branches or required checks, add the Actions secret `REPOSITORY_PUSH_ACCESS`: a fine-grained token limited to this repository with **Contents** and **Pull requests** read/write (plus **Workflows** write if a backmerge carries workflow changes), allowed to push release commits to both branches and create `v*` tags. Without it the built-in `GITHUB_TOKEN` works on unprotected branches once **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** is enabled; its pushes do not start new workflow runs.
+
+## Uploading (temporary setup until the setup wizard)
+
+Until ticket 09's wizard exists, the app reads its settings from `settings.json` in its config folder (`~/.config/warehouse-delivery-proof/` on Linux, `%APPDATA%\warehouse-delivery-proof\` on Windows) and the bot token from the `BUKTI_KIRIM_DISCORD_TOKEN` environment variable:
+
+```json
+{
+  "proof_folder": "C:\\Users\\Kantor\\Bukti Kirim",
+  "server_id": "123456789012345678",
+  "proof_forum_id": "234567890123456789",
+  "time_zone": "Asia/Makassar"
+}
+```
+
+`time_zone` is optional (default: the computer's own). "Upload now" uploads the JPEG and PNG Proof Photos of every `<Customer>/<YYYY-MM-DD>/` Delivery Folder into the Customer Post titled with the Customer's name, labelled with the Indonesian Delivery Date. What was uploaded is recorded in `upload-ledger.json` in the app's data folder, so nothing goes up twice.
+
+## Live Discord tests
+
+`tests/proof_forum_contract.rs` runs the Proof Forum port contract against the in-memory fake every time, and against the real Discord adapter when these are set (otherwise those tests skip and say so):
+
+| Variable | Value |
+|---|---|
+| `BUKTI_KIRIM_TEST_DISCORD_TOKEN` | token of the test-only bot |
+| `BUKTI_KIRIM_TEST_SERVER_ID` | id of the test Discord server |
+| `BUKTI_KIRIM_TEST_PROOF_FORUM_ID` | id of the forum channel used as the Proof Forum on it |
+
+The live tests title their Customer Posts `bk-test-<time>-<pid> <Customer>` and run one at a time. Never commit or log the token.
