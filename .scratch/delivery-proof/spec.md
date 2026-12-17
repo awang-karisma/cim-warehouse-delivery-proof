@@ -91,9 +91,13 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
 55. As the maintainer, I want a headless HEIC smoke-test mode, so that CI proves the bundled libheif DLLs load before a release is packaged.
 56. As the maintainer, I want the Windows build to ship `heif.dll` and `libde265.dll` next to the exe, so that HEIC conversion works on a clean Windows PC.
 57. As the maintainer, I want a log file in the app's data folder, so that I can diagnose failed uploads after the fact.
-58. As the maintainer, I want the UI text in Indonesian, so that Delivery Staff can use it without help.
-59. As the maintainer, I want the automated tests to run against a real test-only bot on its own Discord test server, prepared the way staff set up the real one, so that the Discord integration is proven against Discord itself and not only against a fake.
-60. As the maintainer, I want the live Discord tests to skip cleanly when the test credentials aren't present, so that anyone can run the test suite without access to the test server.
+58. As Delivery Staff, I want the app in Indonesian or English, so that I can use it in the language I read best.
+59. As Delivery Staff, I want the app to start in my computer's language (English for an English system, Indonesian otherwise), so that it's right without configuration.
+60. As Delivery Staff, I want to switch the language in setup and in settings, with the window updating right away, so that I can change it without restarting.
+61. As Delivery Staff, I want Customer Post message labels to stay in Indonesian whatever language the app shows, so that the archive reads consistently for everyone.
+62. As the maintainer, I want a missing or extra translation key to fail the tests, so that no screen ships half-translated.
+63. As the maintainer, I want the automated tests to run against a real test-only bot on its own Discord test server, prepared the way staff set up the real one, so that the Discord integration is proven against Discord itself and not only against a fake.
+64. As the maintainer, I want the live Discord tests to skip cleanly when the test credentials aren't present, so that anyone can run the test suite without access to the test server.
 
 ## Implementation Decisions
 
@@ -144,6 +148,12 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
   - Assets are registered with `with_assets`.
   - Bundled files are resolved next to `current_exe()`, never via `CARGO_MANIFEST_DIR`.
   - Views: the setup wizard (Stepper), the Deliveries table (DataTable), Unplaced Photos, a Delivery detail with a gallery from Discord attachment URLs (cached URL images, display only: nothing is saved into the Proof Folder), settings and About.
+- **Translation system.** All user-facing text goes through one translation layer. This covers the window, tray menu and tooltip, wizard, settings, status and error messages.
+  - Catalogs use Project Fluent, one per language (Indonesian and English), embedded in the binary. Fluent handles English plurals and variables, which Indonesian doesn't need.
+  - No UI string is hard-coded outside the catalogs. Core errors carry a message key plus arguments, and only the shell turns them into text.
+  - The active language is a setting. Its default comes from the OS locale: English for `en*`, Indonesian for everything else. Indonesian is also the fallback for a missing message.
+  - Changing the language re-renders open views immediately.
+  - Not translated: message labels posted to Discord (always Indonesian, from the Indonesian date module), log files (English, for the maintainer) and `--version` output.
 - **Command-line modes.** `--version` stays. `--start-hidden` is used for start-on-boot. `--heic-only IN OUT` is kept as the CI smoke test.
 - **Packaging.** The Windows CI build installs `libheif[core,libde265]` via vcpkg on `x64-windows-release` (per the findings) and puts the two DLLs next to the exe in the release zip. Linux builds link against system libheif.
 
@@ -163,6 +173,7 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
   - re-upload of photos missing from Discord;
   - never deleting from Discord.
 - **HEIC preparation through the same seam.** A small sample HEIC fixture (and one with a non-default EXIF orientation) goes through an upload pass. The test asserts that the fake received a JPEG with the expected dimensions and orientation, and that the original is untouched.
+- **Translation catalogs.** A test asserts that the Indonesian and English catalogs define exactly the same message keys, and that every catalog parses. Another test asserts that each message key the core can emit exists in both catalogs. Translation quality is reviewed by hand.
 - **Pure helpers** (Indonesian date format/parse) may get direct table-driven unit tests, since they are deterministic and cheap, but behaviour is primarily covered through the engine.
 - **Live Discord tests against a dedicated test server.** The maintainer provides a test-only bot token and its own Discord test server. The server is prepared the way Delivery Staff will set up the real one on first run: the bot is invited with the same permissions as in production, and a category holds the Proof Forum. Nothing is pre-created that the first-run setup would otherwise create.
   - **One contract suite for the Proof Forum port, run against two implementations:** the in-memory fake (always) and the real REST adapter on the test server (when credentials are present). The suite covers listing, creating and finding Customer Posts (including archived ones), posting messages with attachments, editing labels, fetching messages, and the setup-time listing of servers, categories and forums with permission checks. Running the same assertions against both keeps the fake true to Discord, so the many fast engine tests built on the fake can be trusted.
@@ -183,6 +194,7 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
 - Renaming or merging Customers, or moving a Delivery between Customers, from inside the app.
 - Videos and non-photo documents as proof.
 - A macOS build.
+- Languages other than Indonesian and English, and translating Discord labels or logs.
 - Replacing the release zip with an installer or AppImage. That is planned separately; this spec only requires the DLLs to ship with the Windows build.
 
 ## Further Notes
