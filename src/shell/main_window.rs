@@ -1,0 +1,77 @@
+//! The main window: language switch and About. Later tickets add their views
+//! as further sections in [`MainWindow::render`].
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
+use gpui_kit::{
+    Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+};
+
+use super::{I18n, Shell, Translate};
+use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
+use crate::i18n::{Language, Message};
+
+pub struct MainWindow;
+
+impl MainWindow {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Re-render as soon as the language changes.
+        cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Shell>(|_, cx| cx.notify()).detach();
+        Self
+    }
+
+    fn language_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = super::language(cx);
+        let buttons = Language::ALL.map(|language| {
+            Button::new(SharedString::from(language.code()))
+                .label(cx.t(language.name_key()))
+                .selected(language == active)
+                .outline()
+                .on_click(move |_, _, cx| super::set_language(language, cx))
+        });
+        GroupBox::new()
+            .title(Label::new(cx.t("language-heading")))
+            .child(h_flex().gap_2().children(buttons))
+    }
+
+    fn about_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let build_date: SharedString = if BUILD_DATE.is_empty() {
+            cx.t("about-build-date-unknown")
+        } else {
+            BUILD_DATE.into()
+        };
+        GroupBox::new()
+            .title(Label::new(cx.t("about-heading")))
+            .child(
+                DescriptionList::horizontal()
+                    .columns(1)
+                    .bordered(false)
+                    .label_width(px(140.))
+                    .item(cx.t("about-version"), VERSION, 1)
+                    .item(cx.t("about-commit"), COMMIT, 1)
+                    .item(cx.t("about-build-date"), build_date, 1),
+            )
+    }
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = cx.global::<Shell>().last_error.clone();
+        let hint = cx.message(&Message::new("window-close-hint").arg("app", DISPLAY_NAME));
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_4()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(div().text_xl().child(DISPLAY_NAME))
+            .child(Label::new(hint).text_color(cx.theme().muted_foreground))
+            .children(error.map(|e| Label::new(cx.message(&e)).text_color(cx.theme().danger)))
+            .child(self.language_section(cx))
+            .child(self.about_section(cx))
+    }
+}

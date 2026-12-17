@@ -2,11 +2,23 @@
 
 `warehouse-delivery-proof`: desktop app that uploads delivery Proof Photos from a local Proof Folder (`<Customer>/<YYYY-MM-DD>/`) to the company's Discord server: one Customer Post per Customer in a single Proof Forum. Domain language lives in [`GLOSSARY.md`](GLOSSARY.md), decisions in [`docs/adr/`](docs/adr/).
 
-The app is not built yet; the root crate is a skeleton that carries the release version.
+The app lives in the system tray. Closing its window hides it to the tray; "Quit" in the tray menu is the only way to exit.
 
 ```sh
-cargo run -- --version   # warehouse-delivery-proof 0.0.0-dev (commit unknown)
+cargo run                        # tray icon and main window
+cargo run -- --start-hidden      # tray icon only (start-on-boot)
+cargo run -- --version           # warehouse-delivery-proof 0.0.0-dev (commit unknown)
 ```
+
+On Linux the build needs the libxcb and libxkbcommon development packages (see the CI workflow), and the tray needs a desktop with a StatusNotifierItem host.
+
+## Translation
+
+All UI text comes from the Project Fluent catalogs [`locales/id.ftl`](locales/id.ftl) and [`locales/en.ftl`](locales/en.ftl), embedded in the binary. Add every new key to both files; `cargo test` fails if their keys differ, if either fails to parse, or if the code uses a key they lack. In code, use `cx.t("key")` in the shell, or return `Message::new("key").arg("name", value)` ([`src/i18n`](src/i18n/mod.rs)) from code that must not format text itself. The first language follows the computer (English for `en*`, Indonesian otherwise); staff's choice is kept in `preferences.toml` in the app's config folder. Indonesian is the fallback for a missing message. `--version`, logs and the labels posted to Discord are not translated.
+
+## Checking the GUI
+
+Build with `--features driver` and set `GPUI_KIT_DRIVER=socket:/tmp/bk/s` to drive the real window from a script (debug builds only; see `gpui_kit::driver`), e.g. `echo 'click label:English' | socat - UNIX-CONNECT:/tmp/bk/s`. On Linux the tray is a D-Bus StatusNotifierItem and can be driven with `busctl` (see `.scratch/delivery-proof/prototype-tray-heic-findings.md`).
 
 ## Releases
 
