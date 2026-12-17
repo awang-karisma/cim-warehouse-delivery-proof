@@ -1,0 +1,14 @@
+# Recorded from discord.com on 2026-12-18: GET /channels/1000000000000000001 by the
+# test bot, as for a deleted Proof Forum. Cookies, Cloudflare and reporting headers
+# removed.
+HTTP/2 404
+content-type: application/json
+content-length: 45
+x-ratelimit-bucket: 1fffbf023286f3010f01e4db70df9a2c
+x-ratelimit-limit: 1000
+x-ratelimit-remaining: 999
+x-ratelimit-reset: 1797549683.802
+x-ratelimit-reset-after: 0.001
+x-discord-features: chat
+
+{"message": "Unknown Channel", "code": 10003}

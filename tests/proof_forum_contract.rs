@@ -276,3 +276,32 @@ contract!(
     unknown_message_fetches_as_none,
     unknown_customer_post_is_not_found,
 );
+
+/// Real Discord only: a post retried after a lost answer carries the same
+/// nonce, and Discord (`enforce_nonce`) answers it with the message it already
+/// has instead of posting it again.
+#[test]
+fn live_a_resent_message_is_posted_once() {
+    let Some(h) = LiveHarness::from_env() else {
+        return;
+    };
+    let _turn = ONE_LIVE_TEST_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let post = h
+        .forum()
+        .create_customer_post(&h.title("Apotek Retry"), "Apotek Retry")
+        .unwrap();
+    let photos = [photo("IMG_0004.jpg", "red-8x6.jpg")];
+
+    let first = h
+        .forum()
+        .post_message(&post.id, "2 Januari 2026", &photos)
+        .unwrap();
+    let resent = h
+        .forum()
+        .post_message(&post.id, "2 Januari 2026", &photos)
+        .unwrap();
+
+    assert_eq!(resent, first);
+}

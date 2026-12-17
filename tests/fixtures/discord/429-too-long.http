@@ -1,0 +1,8 @@
+# A 429 asking for a wait far longer than the adapter sleeps through (a
+# shared-resource limit in the shape Discord documents).
+HTTP/2 429
+content-type: application/json
+retry-after: 600
+x-ratelimit-scope: shared
+
+{"message": "You are being rate limited.", "retry_after": 600.0, "global": false}

@@ -9,6 +9,7 @@ fluent-bundle = "0.16.0"
 gpui-kit = "=1.0.0"            # re-exports GPUI 0.3.0; never list gpui itself
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 jiff = "1.1"
+log = "0.4"
 # Pinned exactly (see .scratch/delivery-proof/prototype-tray-heic-findings.md). Native
 # libheif comes from the system package on Linux and from vcpkg DLLs on Windows. `v1_17`
 # instead of the default `latest` (1.23) so Ubuntu's older libheif-dev links too.

@@ -1,0 +1,8 @@
+# Recorded from discord.com on 2026-12-18: GET /channels/<Proof Forum id> with an
+# invalid bot token. Cookies, Cloudflare and reporting headers removed.
+HTTP/2 401
+content-type: application/json
+content-length: 43
+x-discord-features: chat
+
+{"message": "401: Unauthorized", "code": 0}

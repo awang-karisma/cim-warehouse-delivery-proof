@@ -33,6 +33,24 @@ impl EngineError {
         &self.0
     }
 
+    /// Staff must fix this before uploads can work: the bot token, a
+    /// permission, the Proof Forum, the settings, the Proof Folder or the
+    /// upload ledger. Anything else (Discord unreachable, a photo still being
+    /// copied) may simply work on the next pass.
+    pub fn needs_staff(&self) -> bool {
+        [
+            keys::ERROR_UNAUTHORIZED,
+            keys::ERROR_MISSING_PERMISSION,
+            keys::ERROR_PROOF_FORUM_NOT_FOUND,
+            keys::ERROR_PROOF_FOLDER_UNREADABLE,
+            keys::ERROR_LEDGER,
+            keys::ERROR_SETTINGS_MISSING,
+            keys::ERROR_SETTINGS_INVALID,
+            keys::ERROR_TOKEN_MISSING,
+        ]
+        .contains(&self.0.key)
+    }
+
     fn io(key: &'static str, path: &Path, error: &io::Error) -> Self {
         Self(
             Notice::new(key)
@@ -179,9 +197,24 @@ impl UploadEngine {
     /// photo is recorded in the ledger only once Discord confirmed its
     /// message. A photo that can't be converted is reported in
     /// [`UploadPassReport::photo_errors`] and skipped; any other error stops
-    /// the pass.
+    /// the pass. The pass, its uploads and its outcome are written to the log.
     pub fn upload_pass(&self) -> Result<UploadPassReport, EngineError> {
         let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        log::info!("upload pass started");
+        let result = self.run_pass();
+        match &result {
+            Ok(report) => log::info!(
+                "upload pass finished: {} from {}",
+                plural(report.uploaded_photos, "photo"),
+                plural(report.deliveries, "delivery")
+            ),
+            Err(error) if error.needs_staff() => log::error!("upload pass stopped: {error}"),
+            Err(error) => log::warn!("upload pass stopped: {error}"),
+        }
+        result
+    }
+
+    fn run_pass(&self) -> Result<UploadPassReport, EngineError> {
         let mut ledger = self.open_ledger()?;
         let mut posts: Option<Vec<CustomerPost>> = None;
         let mut report = UploadPassReport {
@@ -258,6 +291,13 @@ impl UploadEngine {
                 ledger
                     .record_uploaded(&uploaded)
                     .map_err(|e| self.ledger_error(&e))?;
+                log::info!(
+                    "uploaded {} of {:?} {} as message {}",
+                    plural(uploaded.len(), "photo"),
+                    folder.customer,
+                    folder.delivery_date,
+                    posted.message_id.0
+                );
                 report.uploaded_photos += uploaded.len();
                 uploaded_any = true;
             }
@@ -293,6 +333,11 @@ impl UploadEngine {
             Some(post) => post,
             None => {
                 let created = self.forum.create_customer_post(customer, customer)?;
+                log::info!(
+                    "created Customer Post {:?} ({})",
+                    created.title,
+                    created.id.0
+                );
                 listed.push(created.clone());
                 created
             }
@@ -331,4 +376,13 @@ fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError>
             })
         })
         .collect()
+}
+
+/// "1 photo", "3 photos", "1 delivery", "2 deliveries": English, for the log.
+fn plural(count: usize, noun: &str) -> String {
+    match (count, noun.strip_suffix('y')) {
+        (1, _) => format!("1 {noun}"),
+        (_, Some(stem)) => format!("{count} {stem}ies"),
+        _ => format!("{count} {noun}s"),
+    }
 }

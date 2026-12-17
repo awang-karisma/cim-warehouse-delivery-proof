@@ -1,15 +1,28 @@
 //! The production Proof Forum: Discord's REST API with a bot token, no
 //! gateway connection. Blocking; run it off the UI thread.
 //!
-//! Rate limits: a 429 is waited out (Discord's `retry_after`) and retried, and
-//! an exhausted bucket (`X-RateLimit-Remaining: 0`) is waited out before the
-//! next request. Backoff on network errors and 5xx is ticket 08.
+//! Every request goes through [`DiscordProofForum::send`], which owns the
+//! resilience rules, so every endpoint gets them:
+//! - **Rate limits:** a 429 is waited out (Discord's `retry_after`) and
+//!   retried; an exhausted bucket (`X-RateLimit-Remaining: 0`) is waited out
+//!   before the next request. A wait longer than a minute is reported as
+//!   unavailable instead of slept through.
+//! - **Transient failures** (network errors, 5xx) are retried with doubling
+//!   backoff, then reported as unavailable; the next pass tries again.
+//! - **Stop errors:** 401, 403 and 404 map to [`ProofForumError::Unauthorized`],
+//!   [`ProofForumError::MissingPermission`] and [`ProofForumError::NotFound`],
+//!   never retried.
+//!
+//! HTTP goes through a [`Transport`] and waits through a sleep function, both
+//! replaceable so tests replay recorded responses without network or delays.
 
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use ureq::http::{Method, Request, Response};
+use sha2::{Digest, Sha256};
+use ureq::http::{Method, Request};
 
 use super::{
     AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
@@ -22,13 +35,137 @@ const UNKNOWN_MESSAGE: i64 = 10008;
 const MAX_RATE_LIMIT_RETRIES: u32 = 5;
 /// A longer wait than this is reported as unavailable rather than slept through.
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+/// Attempts at one request when it fails transiently (network error, 5xx).
+const MAX_TRANSIENT_ATTEMPTS: u32 = 5;
+/// The wait before the first retry after a transient failure; doubles each time.
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One HTTP request to Discord. Its `Debug` hides the `Authorization` header.
+#[derive(Clone)]
+pub struct HttpRequest {
+    pub method: Method,
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<_> = self
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                let value = if name.eq_ignore_ascii_case("authorization") {
+                    "[redacted]"
+                } else {
+                    value.as_str()
+                };
+                (name, value)
+            })
+            .collect();
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
+}
+
+/// Discord's answer: status, headers and the whole body.
+#[derive(Clone, Debug)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// The first header called `name`, ignoring case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn header_secs(&self, name: &str) -> Option<f64> {
+        self.header(name)?.trim().parse().ok()
+    }
+}
+
+/// Sends one request and returns Discord's answer, whatever its status. An
+/// `Err` means no answer arrived (network error, timeout); its text must not
+/// contain the request's headers.
+pub trait Transport: Send + Sync {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, String>;
+}
+
+/// Waits out a rate limit or a backoff. [`thread::sleep`] in production.
+pub type Sleep = Arc<dyn Fn(Duration) + Send + Sync>;
+
+/// The production transport: HTTPS with `ureq`.
+struct UreqTransport {
+    agent: ureq::Agent,
+}
+
+impl UreqTransport {
+    fn new() -> Self {
+        let user_agent = format!(
+            "DiscordBot (warehouse-delivery-proof, {})",
+            env!("CARGO_PKG_VERSION")
+        );
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .user_agent(user_agent)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(300)))
+            .build()
+            .into();
+        Self { agent }
+    }
+}
+
+impl Transport for UreqTransport {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let mut builder = Request::builder().method(request.method).uri(request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(*name, value);
+        }
+        let request = builder.body(request.body).map_err(|e| e.to_string())?;
+        let mut response = self.agent.run(request).map_err(|e| e.to_string())?;
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+            })
+            .collect();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
+        Ok(HttpResponse {
+            status: response.status().as_u16(),
+            headers,
+            body,
+        })
+    }
+}
 
 /// Where the bot posts: its token, the server and the Proof Forum channel.
 pub struct DiscordProofForum {
-    agent: ureq::Agent,
+    transport: Arc<dyn Transport>,
+    sleep: Sleep,
     token: String,
     server_id: String,
     proof_forum_id: String,
+    /// An exhausted rate-limit bucket: no request before this instant.
+    resume_at: Mutex<Option<Instant>>,
 }
 
 // Hand-written so the bot token never reaches a log or a test failure.
@@ -47,121 +184,203 @@ enum Body {
     Multipart { boundary: String, bytes: Vec<u8> },
 }
 
+impl Body {
+    /// The `Content-Type` header and the bytes to send.
+    fn encode(self) -> (Option<String>, Vec<u8>) {
+        match self {
+            Body::Empty => (None, Vec::new()),
+            Body::Json(value) => (
+                Some("application/json".to_owned()),
+                value.to_string().into_bytes(),
+            ),
+            Body::Multipart { boundary, bytes } => (
+                Some(format!("multipart/form-data; boundary={boundary}")),
+                bytes,
+            ),
+        }
+    }
+}
+
 impl DiscordProofForum {
     pub fn new(token: &str, server_id: &str, proof_forum_id: &str) -> Self {
-        let user_agent = format!(
-            "DiscordBot (warehouse-delivery-proof, {})",
-            env!("CARGO_PKG_VERSION")
-        );
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .user_agent(user_agent)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(300)))
-            .build()
-            .into();
         Self {
-            agent,
+            transport: Arc::new(UreqTransport::new()),
+            sleep: Arc::new(thread::sleep),
             token: token.trim().to_owned(),
             server_id: server_id.trim().to_owned(),
             proof_forum_id: proof_forum_id.trim().to_owned(),
+            resume_at: Mutex::new(None),
         }
     }
 
+    /// Sends requests through `transport` instead of HTTPS (tests replay
+    /// recorded responses this way).
+    pub fn with_transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// Waits for rate limits and backoff with `sleep` instead of sleeping.
+    pub fn with_sleep(mut self, sleep: Sleep) -> Self {
+        self.sleep = sleep;
+        self
+    }
+
+    /// Sends one API request with the rate-limit, retry and error-mapping
+    /// rules (see the module docs). `Ok(Value::Null)` for an unknown message.
     fn send(&self, method: Method, path: &str, body: Body) -> Result<Value, ProofForumError> {
-        let mut attempt = 0;
+        let (content_type, body) = body.encode();
+        let mut headers = vec![("Authorization", format!("Bot {}", self.token))];
+        if let Some(content_type) = content_type {
+            headers.push(("Content-Type", content_type));
+        }
+        let request = HttpRequest {
+            method: method.clone(),
+            url: format!("{API_BASE}{path}"),
+            headers,
+            body,
+        };
+        let (mut rate_limited, mut failed) = (0, 0);
         loop {
-            attempt += 1;
-            let mut response = self.send_once(method.clone(), path, &body)?;
-            let status = response.status().as_u16();
-            let text = response
-                .body_mut()
-                .with_config()
-                .limit(16 * 1024 * 1024)
-                .read_to_string()
-                .map_err(|e| ProofForumError::Unavailable(e.to_string()))?;
-            let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            self.wait_for_bucket();
+            let response = match self.transport.send(request.clone()) {
+                Ok(response) => response,
+                Err(error) => {
+                    failed += 1;
+                    let detail = format!("network error on {method} {path}: {error}");
+                    self.back_off(failed, None, detail)?;
+                    continue;
+                }
+            };
+            let json: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+            let status = response.status;
             if status == 429 {
+                rate_limited += 1;
                 let wait = retry_after(&response, &json);
-                if attempt > MAX_RATE_LIMIT_RETRIES || wait > MAX_RATE_LIMIT_WAIT {
+                if rate_limited > MAX_RATE_LIMIT_RETRIES || wait > MAX_RATE_LIMIT_WAIT {
+                    log::warn!(
+                        "Discord rate limit on {method} {path}: {:.1}s, giving up for this pass",
+                        wait.as_secs_f64()
+                    );
                     return Err(ProofForumError::Unavailable(format!(
                         "rate limited for {}s",
-                        wait.as_secs()
+                        wait.as_secs_f64().ceil()
                     )));
                 }
-                thread::sleep(wait);
+                log::info!(
+                    "Discord rate limit on {method} {path}: waiting {:.2}s",
+                    wait.as_secs_f64()
+                );
+                (self.sleep)(wait);
                 continue;
             }
-            wait_out_exhausted_bucket(&response);
+            self.remember_bucket(&response);
+            if (500..=599).contains(&status) {
+                failed += 1;
+                let detail = format!("HTTP {status} on {method} {path}");
+                self.back_off(failed, Some(&response), detail)?;
+                continue;
+            }
+            let message = json["message"].as_str().unwrap_or("");
             return match status {
                 200..=299 => Ok(json),
-                401 => Err(ProofForumError::Unauthorized),
-                403 => Err(ProofForumError::MissingPermission),
                 404 if json["code"].as_i64() == Some(UNKNOWN_MESSAGE) => Ok(Value::Null),
-                404 => Err(ProofForumError::NotFound),
-                500..=599 => Err(ProofForumError::Unavailable(format!("HTTP {status}"))),
-                _ => Err(ProofForumError::Unexpected(format!(
-                    "HTTP {status} on {method} {path}: {}",
-                    json["message"].as_str().unwrap_or("")
-                ))),
+                401 | 403 | 404 => {
+                    log::error!("Discord answered HTTP {status} on {method} {path}: {message}");
+                    Err(match status {
+                        401 => ProofForumError::Unauthorized,
+                        403 => ProofForumError::MissingPermission,
+                        _ => ProofForumError::NotFound,
+                    })
+                }
+                _ => {
+                    log::error!("Discord answered HTTP {status} on {method} {path}: {message}");
+                    Err(ProofForumError::Unexpected(format!(
+                        "HTTP {status} on {method} {path}: {message}"
+                    )))
+                }
             };
         }
     }
 
-    fn send_once(
+    /// After transient failure number `failed`: waits before the next attempt,
+    /// or gives up as unavailable once the attempts are used up.
+    fn back_off(
         &self,
-        method: Method,
-        path: &str,
-        body: &Body,
-    ) -> Result<Response<ureq::Body>, ProofForumError> {
-        let request = Request::builder()
-            .method(method)
-            .uri(format!("{API_BASE}{path}"))
-            .header("Authorization", format!("Bot {}", self.token));
-        let result = match body {
-            Body::Empty => self.agent.run(request.body(()).map_err(unexpected)?),
-            Body::Json(value) => self.agent.run(
-                request
-                    .header("Content-Type", "application/json")
-                    .body(value.to_string())
-                    .map_err(unexpected)?,
-            ),
-            Body::Multipart { boundary, bytes } => self.agent.run(
-                request
-                    .header(
-                        "Content-Type",
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(bytes.as_slice())
-                    .map_err(unexpected)?,
-            ),
-        };
-        result.map_err(|e| ProofForumError::Unavailable(e.to_string()))
+        failed: u32,
+        response: Option<&HttpResponse>,
+        detail: String,
+    ) -> Result<(), ProofForumError> {
+        if failed >= MAX_TRANSIENT_ATTEMPTS {
+            log::warn!("{detail}; giving up after {failed} attempts");
+            return Err(ProofForumError::Unavailable(detail));
+        }
+        let backoff = FIRST_BACKOFF
+            .saturating_mul(1 << (failed - 1).min(16))
+            .min(MAX_BACKOFF);
+        // A 503 may say how long to wait.
+        let asked = response
+            .and_then(|r| r.header_secs("retry-after"))
+            .map(|s| Duration::from_secs_f64(s.clamp(0.0, MAX_BACKOFF.as_secs_f64())))
+            .unwrap_or_default();
+        let wait = backoff.max(asked);
+        log::warn!(
+            "{detail}; retrying in {:.0}s (attempt {} of {MAX_TRANSIENT_ATTEMPTS})",
+            wait.as_secs_f64(),
+            failed + 1
+        );
+        (self.sleep)(wait);
+        Ok(())
+    }
+
+    fn wait_for_bucket(&self) {
+        let resume_at = self
+            .resume_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(wait) = resume_at.and_then(|at| at.checked_duration_since(Instant::now()))
+            && !wait.is_zero()
+        {
+            (self.sleep)(wait);
+        }
+    }
+
+    /// Notes an exhausted bucket so the next request waits for its reset.
+    fn remember_bucket(&self, response: &HttpResponse) {
+        if response.header_secs("x-ratelimit-remaining") == Some(0.0)
+            && let Some(secs) = response.header_secs("x-ratelimit-reset-after")
+        {
+            let wait = Duration::from_secs_f64(secs.clamp(0.0, MAX_RATE_LIMIT_WAIT.as_secs_f64()));
+            *self.resume_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + wait);
+        }
     }
 }
 
-fn unexpected(e: impl std::fmt::Display) -> ProofForumError {
-    ProofForumError::Unexpected(e.to_string())
-}
-
-fn header_secs(response: &Response<ureq::Body>, name: &str) -> Option<f64> {
-    response.headers().get(name)?.to_str().ok()?.parse().ok()
-}
-
-fn retry_after(response: &Response<ureq::Body>, json: &Value) -> Duration {
+fn retry_after(response: &HttpResponse, json: &Value) -> Duration {
     let secs = json["retry_after"]
         .as_f64()
-        .or_else(|| header_secs(response, "retry-after"))
+        .or_else(|| response.header_secs("retry-after"))
         .unwrap_or(1.0);
     Duration::from_secs_f64(secs.clamp(0.0, 3600.0))
 }
 
-fn wait_out_exhausted_bucket(response: &Response<ureq::Body>) {
-    if header_secs(response, "x-ratelimit-remaining") == Some(0.0)
-        && let Some(secs) = header_secs(response, "x-ratelimit-reset-after")
-    {
-        thread::sleep(Duration::from_secs_f64(secs.clamp(0.0, 60.0)));
+/// The same for every attempt at posting one message, and different for any
+/// other message: with `enforce_nonce`, Discord then posts a retried message
+/// once and answers the retry with the message it already has.
+fn nonce(post: &CustomerPostId, label: &str, photos: &[PhotoAttachment]) -> String {
+    let mut hash = Sha256::new();
+    for part in [post.0.as_bytes(), label.as_bytes()] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
     }
+    for photo in photos {
+        hash.update((photo.file_name.len() as u64).to_le_bytes());
+        hash.update(photo.file_name.as_bytes());
+        hash.update((photo.bytes.len() as u64).to_le_bytes());
+        hash.update(&photo.bytes);
+    }
+    format!("{:x}", hash.finalize())[..25].to_owned()
 }
 
 fn customer_post(thread: &Value) -> Result<CustomerPost, ProofForumError> {
@@ -304,6 +523,8 @@ impl ProofForum for DiscordProofForum {
         let payload = json!({
             "content": label,
             "allowed_mentions": { "parse": [] },
+            "nonce": nonce(post, label, photos),
+            "enforce_nonce": true,
             "attachments": photos
                 .iter()
                 .enumerate()

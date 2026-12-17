@@ -1,0 +1,13 @@
+# A per-route 429 in the shape Discord documents (discord.com/developers/docs/topics/
+# rate-limits); 429s can't be provoked reliably on the test server.
+HTTP/2 429
+content-type: application/json
+retry-after: 2
+x-ratelimit-bucket: d2d6d106b80cab1d648e20868579b3bb
+x-ratelimit-limit: 5
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1797549690.250
+x-ratelimit-reset-after: 1.500
+x-ratelimit-scope: user
+
+{"message": "You are being rate limited.", "retry_after": 1.5, "global": false}

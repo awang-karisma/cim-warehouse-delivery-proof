@@ -667,3 +667,107 @@ fn a_heic_that_fails_to_decode_is_a_photo_error_and_the_pass_goes_on() {
     assert_eq!(again.photo_errors.len(), 2);
     assert_eq!(world.attachment_count(), 2);
 }
+
+/// Every attachment in Discord, by file name, to check nothing went up twice.
+fn uploaded_file_names(world: &World) -> Vec<String> {
+    let mut names: Vec<_> = world
+        .forum
+        .customer_posts()
+        .into_iter()
+        .flat_map(|p| p.messages)
+        .flat_map(|m| m.attachments)
+        .map(|a| a.file_name)
+        .collect();
+    names.sort();
+    names
+}
+
+fn pending_count(world: &World) -> usize {
+    world
+        .engine()
+        .scan()
+        .unwrap()
+        .deliveries
+        .iter()
+        .map(|d| d.pending_photos.len())
+        .sum()
+}
+
+#[test]
+fn a_pass_failing_midway_keeps_unconfirmed_photos_pending_for_the_next_pass() {
+    let world = World::new();
+    world.put("Apotek Sehat/2026-12-16/a.jpg", "red-8x6.jpg");
+    world.put("Puskesmas Ubung/2026-12-16/b.jpg", "blue-8x6.jpg");
+    world.put("Puskesmas Ubung/2026-12-17/c.png", "green-6x8.png");
+    // List, create "Apotek Sehat", post a.jpg, create "Puskesmas Ubung", then
+    // Discord drops out.
+    world
+        .forum
+        .fail_after(4, ProofForumError::Unavailable("connection reset".into()));
+
+    let error = world.engine().upload_pass().unwrap_err();
+
+    assert_eq!(error.notice().key, keys::ERROR_DISCORD_UNAVAILABLE);
+    assert!(!error.needs_staff(), "a later pass may simply succeed");
+    assert_eq!(uploaded_file_names(&world), ["a.jpg"]);
+    assert_eq!(pending_count(&world), 2);
+
+    let report = world.engine().upload_pass().unwrap();
+
+    assert_eq!(report.uploaded_photos, 2);
+    assert_eq!(uploaded_file_names(&world), ["a.jpg", "b.jpg", "c.png"]);
+    assert_eq!(pending_count(&world), 0);
+    assert_eq!(world.forum.customer_posts().len(), 2, "no duplicate posts");
+}
+
+#[test]
+fn a_large_delivery_failing_after_its_first_message_keeps_the_rest_pending() {
+    let world = World::new();
+    for i in 0..12 {
+        world.put_bytes(
+            &format!("Puskesmas Ubung/2026-12-17/IMG_{i:04}.jpg"),
+            format!("photo {i}").as_bytes(),
+        );
+    }
+    // List, create the post, post the first ten photos, then fail.
+    world
+        .forum
+        .fail_after(3, ProofForumError::Unavailable("HTTP 503".into()));
+
+    world.engine().upload_pass().unwrap_err();
+    assert_eq!(world.attachment_count(), 10);
+    assert_eq!(pending_count(&world), 2);
+
+    world.engine().upload_pass().unwrap();
+    assert_eq!(world.attachment_count(), 12);
+    assert_eq!(pending_count(&world), 0);
+}
+
+#[test]
+fn errors_staff_must_fix_stop_the_pass_midway_and_leave_the_rest_pending() {
+    for (failure, key) in [
+        (ProofForumError::Unauthorized, keys::ERROR_UNAUTHORIZED),
+        (
+            ProofForumError::MissingPermission,
+            keys::ERROR_MISSING_PERMISSION,
+        ),
+        (ProofForumError::NotFound, keys::ERROR_PROOF_FORUM_NOT_FOUND),
+    ] {
+        let world = World::new();
+        world.put("Puskesmas Ubung/2026-12-16/a.jpg", "red-8x6.jpg");
+        world.put("Puskesmas Ubung/2026-12-17/b.jpg", "blue-8x6.jpg");
+        world.put("Puskesmas Ubung/2026-12-18/c.jpg", "green-6x8.png");
+        // List, create, post a.jpg, then the stop error on b.jpg.
+        world.forum.fail_after(3, failure.clone());
+
+        let error = world.engine().upload_pass().unwrap_err();
+
+        assert_eq!(error.notice().key, key, "{failure:?}");
+        assert!(error.needs_staff(), "{failure:?}");
+        assert_eq!(uploaded_file_names(&world), ["a.jpg"], "{failure:?}");
+        assert_eq!(pending_count(&world), 2, "c.jpg was never tried");
+
+        world.engine().upload_pass().unwrap();
+        assert_eq!(uploaded_file_names(&world), ["a.jpg", "b.jpg", "c.jpg"]);
+    }
+}

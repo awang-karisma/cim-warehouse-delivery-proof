@@ -40,7 +40,8 @@ struct State {
     next_id: u64,
     posts: Vec<FakeCustomerPost>,
     fail_next_post_message: Option<ProofForumError>,
-    fail_next_call: Option<ProofForumError>,
+    /// Calls to let through, then the error the next call fails with.
+    fail_after: Option<(usize, ProofForumError)>,
 }
 
 impl State {
@@ -51,8 +52,12 @@ impl State {
     }
 
     fn take_failure(&mut self) -> Result<(), ProofForumError> {
-        match self.fail_next_call.take() {
-            Some(error) => Err(error),
+        match self.fail_after.take() {
+            Some((0, error)) => Err(error),
+            Some((calls, error)) => {
+                self.fail_after = Some((calls - 1, error));
+                Ok(())
+            }
             None => Ok(()),
         }
     }
@@ -113,7 +118,13 @@ impl FakeProofForum {
 
     /// Makes the next call of any kind fail with `error`.
     pub fn fail_next_call(&self, error: ProofForumError) {
-        self.state().fail_next_call = Some(error);
+        self.fail_after(0, error);
+    }
+
+    /// Lets the next `calls` calls of any kind through, then makes the one
+    /// after fail with `error`: Discord dropping out in the middle of a pass.
+    pub fn fail_after(&self, calls: usize, error: ProofForumError) {
+        self.state().fail_after = Some((calls, error));
     }
 }
 
