@@ -23,14 +23,30 @@ use crate::upload_ledger::{UploadLedger, UploadedPhoto};
 /// is ticket 05.
 const MAX_PHOTOS_PER_MESSAGE: usize = 10;
 
+/// Names one Delivery: all deliveries to one Customer on one Delivery Date.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeliveryKey {
+    pub customer: String,
+    pub delivery_date: Date,
+}
+
 /// Why the engine stopped, as a message key with arguments for the window
-/// to translate.
+/// to translate, and the Delivery it was uploading if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EngineError(Notice);
+pub struct EngineError {
+    notice: Notice,
+    delivery: Option<DeliveryKey>,
+}
 
 impl EngineError {
     pub fn notice(&self) -> &Notice {
-        &self.0
+        &self.notice
+    }
+
+    /// The Delivery an upload pass was uploading when it stopped; `None` for
+    /// a failure outside any one Delivery (settings, Proof Folder).
+    pub fn delivery(&self) -> Option<&DeliveryKey> {
+        self.delivery.as_ref()
     }
 
     /// Staff must fix this before uploads can work: the bot token, a
@@ -48,21 +64,20 @@ impl EngineError {
             keys::ERROR_SETTINGS_INVALID,
             keys::ERROR_TOKEN_MISSING,
         ]
-        .contains(&self.0.key)
+        .contains(&self.notice.key)
     }
 
     fn io(key: &'static str, path: &Path, error: &io::Error) -> Self {
-        Self(
-            Notice::new(key)
-                .arg("path", path.display())
-                .arg("detail", error),
-        )
+        Notice::new(key)
+            .arg("path", path.display())
+            .arg("detail", error)
+            .into()
     }
 }
 
 impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+        self.notice.fmt(f)
     }
 }
 
@@ -70,13 +85,16 @@ impl std::error::Error for EngineError {}
 
 impl From<Notice> for EngineError {
     fn from(notice: Notice) -> Self {
-        Self(notice)
+        Self {
+            notice,
+            delivery: None,
+        }
     }
 }
 
 impl From<ProofForumError> for EngineError {
     fn from(error: ProofForumError) -> Self {
-        Self(match error {
+        Self::from(match error {
             ProofForumError::Unauthorized => Notice::new(keys::ERROR_UNAUTHORIZED),
             ProofForumError::MissingPermission => Notice::new(keys::ERROR_MISSING_PERMISSION),
             ProofForumError::NotFound => Notice::new(keys::ERROR_PROOF_FORUM_NOT_FOUND),
@@ -132,6 +150,9 @@ pub struct DeliveryScan {
     pub delivery_date: Date,
     pub pending_photos: Vec<PathBuf>,
     pub uploaded_photos: Vec<PathBuf>,
+    /// Opens the Customer Post in Discord; `None` until a photo of this
+    /// Delivery has been uploaded.
+    pub customer_post_url: Option<String>,
 }
 
 pub struct UploadEngine {
@@ -179,11 +200,16 @@ impl UploadEngine {
                     pending_photos.push(photo.path);
                 }
             }
+            let customer_post_url = ledger
+                .customer_post(&folder.customer)
+                .filter(|_| !uploaded_photos.is_empty())
+                .map(|post| self.forum.customer_post_url(&post));
             deliveries.push(DeliveryScan {
                 customer: folder.customer,
                 delivery_date: folder.delivery_date,
                 pending_photos,
                 uploaded_photos,
+                customer_post_url,
             });
         }
         Ok(ProofFolderScan { deliveries })
@@ -197,11 +223,14 @@ impl UploadEngine {
     /// photo is recorded in the ledger only once Discord confirmed its
     /// message. A photo that can't be converted is reported in
     /// [`UploadPassReport::photo_errors`] and skipped; any other error stops
-    /// the pass. The pass, its uploads and its outcome are written to the log.
+    /// the pass, naming the Delivery it was uploading. The pass, its uploads
+    /// and its outcome are written to the log.
     pub fn upload_pass(&self) -> Result<UploadPassReport, EngineError> {
-        let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
-        log::info!("upload pass started");
-        let result = self.run_pass();
+        let mut current = None;
+        let result = self.run_pass(&mut current).map_err(|error| EngineError {
+            delivery: current,
+            ..error
+        });
         match &result {
             Ok(report) => log::info!(
                 "upload pass finished: {} from {}",
@@ -214,7 +243,10 @@ impl UploadEngine {
         result
     }
 
-    fn run_pass(&self) -> Result<UploadPassReport, EngineError> {
+    /// The upload pass; keeps `current` on the Delivery being uploaded.
+    fn run_pass(&self, current: &mut Option<DeliveryKey>) -> Result<UploadPassReport, EngineError> {
+        let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        log::info!("upload pass started");
         let mut ledger = self.open_ledger()?;
         let mut posts: Option<Vec<CustomerPost>> = None;
         let mut report = UploadPassReport {
@@ -223,6 +255,10 @@ impl UploadEngine {
             photo_errors: Vec::new(),
         };
         for folder in self.delivery_folders()? {
+            *current = Some(DeliveryKey {
+                customer: folder.customer.clone(),
+                delivery_date: folder.delivery_date,
+            });
             let mut pending: Vec<HashedPhoto> = Vec::new();
             for photo in hash_photos(&folder)? {
                 let already_pending = pending.iter().any(|p| p.content_hash == photo.content_hash);
@@ -240,7 +276,6 @@ impl UploadEngine {
                 continue;
             }
             let label = indonesian_date::format(folder.delivery_date);
-            // Found or created only once a photo of the Delivery is ready to go up.
             let mut post: Option<CustomerPostId> = None;
             let mut uploaded_any = false;
             for batch in pending.chunks(MAX_PHOTOS_PER_MESSAGE) {
@@ -252,17 +287,17 @@ impl UploadEngine {
                             attachments.push(attachment);
                             prepared.push(photo);
                         }
-                        Err(PrepareError::Unreadable(e)) => {
+                        Err(PrepareError::Unreadable(error)) => {
                             return Err(EngineError::io(
                                 keys::ERROR_PHOTO_UNREADABLE,
                                 &photo.path,
-                                &e,
+                                &error,
                             ));
                         }
-                        Err(PrepareError::Unconvertible(e)) => report.photo_errors.push(
+                        Err(PrepareError::Unconvertible(error)) => report.photo_errors.push(
                             Notice::new(keys::ERROR_PHOTO_UNCONVERTIBLE)
                                 .arg("path", photo.path.display())
-                                .arg("detail", e),
+                                .arg("detail", error),
                         ),
                     }
                 }
@@ -271,9 +306,12 @@ impl UploadEngine {
                 }
                 let post = match &post {
                     Some(post) => post.clone(),
-                    None => post
-                        .insert(self.customer_post(&folder.customer, &mut ledger, &mut posts)?)
-                        .clone(),
+                    None => {
+                        let customer_post =
+                            self.customer_post(&folder.customer, &mut ledger, &mut posts)?;
+                        post = Some(customer_post.clone());
+                        customer_post
+                    }
                 };
                 let posted = self.forum.post_message(&post, &label, &attachments)?;
                 let uploaded: Vec<_> = prepared
@@ -290,7 +328,7 @@ impl UploadEngine {
                     .collect();
                 ledger
                     .record_uploaded(&uploaded)
-                    .map_err(|e| self.ledger_error(&e))?;
+                    .map_err(|error| self.ledger_error(&error))?;
                 log::info!(
                     "uploaded {} of {:?} {} as message {}",
                     plural(uploaded.len(), "photo"),

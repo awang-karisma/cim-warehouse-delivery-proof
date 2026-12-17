@@ -13,7 +13,7 @@ use warehouse_delivery_proof::clock::FixedClock;
 use warehouse_delivery_proof::notice::keys;
 use warehouse_delivery_proof::proof_forum::fake::{FakeCustomerPost, FakeProofForum};
 use warehouse_delivery_proof::proof_forum::{ProofForum, ProofForumError};
-use warehouse_delivery_proof::upload_engine::UploadEngine;
+use warehouse_delivery_proof::upload_engine::{DeliveryKey, UploadEngine};
 
 struct World {
     proof_folder: TempDir,
@@ -699,8 +699,6 @@ fn a_pass_failing_midway_keeps_unconfirmed_photos_pending_for_the_next_pass() {
     world.put("Apotek Sehat/2026-12-16/a.jpg", "red-8x6.jpg");
     world.put("Puskesmas Ubung/2026-12-16/b.jpg", "blue-8x6.jpg");
     world.put("Puskesmas Ubung/2026-12-17/c.png", "green-6x8.png");
-    // List, create "Apotek Sehat", post a.jpg, create "Puskesmas Ubung", then
-    // Discord drops out.
     world
         .forum
         .fail_after(4, ProofForumError::Unavailable("connection reset".into()));
@@ -729,7 +727,6 @@ fn a_large_delivery_failing_after_its_first_message_keeps_the_rest_pending() {
             format!("photo {i}").as_bytes(),
         );
     }
-    // List, create the post, post the first ten photos, then fail.
     world
         .forum
         .fail_after(3, ProofForumError::Unavailable("HTTP 503".into()));
@@ -757,7 +754,6 @@ fn errors_staff_must_fix_stop_the_pass_midway_and_leave_the_rest_pending() {
         world.put("Puskesmas Ubung/2026-12-16/a.jpg", "red-8x6.jpg");
         world.put("Puskesmas Ubung/2026-12-17/b.jpg", "blue-8x6.jpg");
         world.put("Puskesmas Ubung/2026-12-18/c.jpg", "green-6x8.png");
-        // List, create, post a.jpg, then the stop error on b.jpg.
         world.forum.fail_after(3, failure.clone());
 
         let error = world.engine().upload_pass().unwrap_err();
@@ -770,4 +766,60 @@ fn errors_staff_must_fix_stop_the_pass_midway_and_leave_the_rest_pending() {
         world.engine().upload_pass().unwrap();
         assert_eq!(uploaded_file_names(&world), ["a.jpg", "b.jpg", "c.jpg"]);
     }
+}
+
+#[test]
+fn scan_links_only_uploaded_deliveries_to_their_customer_post() {
+    let world = World::new();
+    world.put("Puskesmas Ubung/2026-12-17/a.jpg", "red-8x6.jpg");
+
+    let before = world.engine().scan().unwrap();
+    assert_eq!(before.deliveries[0].customer_post_url, None);
+
+    world.engine().upload_pass().unwrap();
+    world.put("Puskesmas Ubung/2026-12-18/b.jpg", "blue-8x6.jpg");
+
+    let after = world.engine().scan().unwrap();
+    let post = world.post("Puskesmas Ubung");
+    let url = world.forum.customer_post_url(&post.id);
+    assert!(url.contains(&post.id.0), "{url}");
+    assert_eq!(after.deliveries[0].delivery_date, date(2026, 12, 17));
+    assert_eq!(after.deliveries[0].customer_post_url, Some(url));
+    assert_eq!(after.deliveries[1].delivery_date, date(2026, 12, 18));
+    assert_eq!(after.deliveries[1].customer_post_url, None);
+}
+
+#[test]
+fn a_failed_pass_names_the_delivery_it_stopped_at() {
+    let world = World::new();
+    world.put("Apotek Sehat/2026-12-17/a.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    world.put("Puskesmas Ubung/2026-12-01/b.jpg", "blue-8x6.jpg");
+    world
+        .forum
+        .fail_next_post_message(ProofForumError::Unavailable("connection reset".into()));
+
+    let error = world.engine().upload_pass().unwrap_err();
+
+    assert_eq!(error.notice().key, keys::ERROR_DISCORD_UNAVAILABLE);
+    assert_eq!(
+        error.delivery(),
+        Some(&DeliveryKey {
+            customer: "Puskesmas Ubung".into(),
+            delivery_date: date(2026, 12, 1),
+        })
+    );
+}
+
+#[test]
+fn a_failure_outside_any_delivery_names_none() {
+    let world = World::new();
+    let engine = UploadEngine::new(
+        world.proof_folder.path().join("missing"),
+        world.forum.clone(),
+        world.ledger_path(),
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+
+    assert_eq!(engine.upload_pass().unwrap_err().delivery(), None);
 }

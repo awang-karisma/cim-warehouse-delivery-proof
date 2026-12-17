@@ -118,4 +118,14 @@ pub trait ProofForum: Send + Sync {
         post: &CustomerPostId,
         message: &MessageId,
     ) -> Result<Option<FetchedMessage>, ProofForumError>;
+
+    /// The web address that opens the Customer Post in Discord. Built from
+    /// ids alone, with no Discord call.
+    fn customer_post_url(&self, post: &CustomerPostId) -> String;
+}
+
+/// `https://discord.com/channels/<server>/<post>`: opens a Customer Post in
+/// the browser or the Discord app.
+pub fn discord_post_url(server_id: &str, post: &CustomerPostId) -> String {
+    format!("https://discord.com/channels/{server_id}/{}", post.0)
 }

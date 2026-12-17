@@ -6,11 +6,15 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::{
     AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
-    PhotoAttachment, PostedMessage, ProofForum, ProofForumError,
+    PhotoAttachment, PostedMessage, ProofForum, ProofForumError, discord_post_url,
 };
 
 /// Discord's limit on attachments per message.
 pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 10;
+
+/// The made-up Discord server the fake's Proof Forum is on, for its
+/// Customer Post links.
+pub const SERVER_ID: &str = "900000000000000000";
 
 /// A Customer Post and everything posted in it, first message included.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,5 +240,9 @@ impl ProofForum for FakeProofForum {
                     })
                     .collect(),
             }))
+    }
+
+    fn customer_post_url(&self, post: &CustomerPostId) -> String {
+        discord_post_url(SERVER_ID, post)
     }
 }

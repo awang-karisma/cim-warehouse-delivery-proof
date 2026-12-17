@@ -26,7 +26,7 @@ use ureq::http::{Method, Request};
 
 use super::{
     AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
-    PhotoAttachment, PostedMessage, ProofForum, ProofForumError,
+    PhotoAttachment, PostedMessage, ProofForum, ProofForumError, discord_post_url,
 };
 
 const API_BASE: &str = "https://discord.com/api/v10";
@@ -582,5 +582,9 @@ impl ProofForum for DiscordProofForum {
                 })
                 .collect::<Result<_, ProofForumError>>()?,
         }))
+    }
+
+    fn customer_post_url(&self, post: &CustomerPostId) -> String {
+        discord_post_url(&self.server_id, post)
     }
 }

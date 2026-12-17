@@ -34,6 +34,8 @@ trait Harness {
     fn archive(&self, post: &CustomerPostId);
     /// A Customer Post title unique to this test run.
     fn title(&self, customer: &str) -> String;
+    /// The Discord server (guild) the Proof Forum is on.
+    fn server_id(&self) -> String;
 }
 
 struct FakeHarness(FakeProofForum);
@@ -48,11 +50,15 @@ impl Harness for FakeHarness {
     fn title(&self, customer: &str) -> String {
         customer.to_owned()
     }
+    fn server_id(&self) -> String {
+        warehouse_delivery_proof::proof_forum::fake::SERVER_ID.to_owned()
+    }
 }
 
 struct LiveHarness {
     forum: DiscordProofForum,
     token: String,
+    server_id: String,
     run_prefix: String,
 }
 
@@ -77,6 +83,7 @@ impl LiveHarness {
             (Some(token), Some(server), Some(forum)) => Some(Self {
                 forum: DiscordProofForum::new(&token, &server, &forum),
                 token,
+                server_id: server.trim().to_owned(),
                 run_prefix: run_prefix().to_owned(),
             }),
             _ => {
@@ -111,6 +118,9 @@ impl Harness for LiveHarness {
     }
     fn title(&self, customer: &str) -> String {
         format!("{} {customer}", self.run_prefix)
+    }
+    fn server_id(&self) -> String {
+        self.server_id.clone()
     }
 }
 
@@ -243,6 +253,18 @@ fn unknown_customer_post_is_not_found(h: &dyn Harness) {
     assert_eq!(result, Err(ProofForumError::NotFound));
 }
 
+fn customer_post_url_opens_the_post_in_discord(h: &dyn Harness) {
+    // Built from ids alone: no Discord call, so nothing is created.
+    let post = CustomerPostId("1000000000000000002".to_owned());
+    assert_eq!(
+        h.forum().customer_post_url(&post),
+        format!(
+            "https://discord.com/channels/{}/1000000000000000002",
+            h.server_id()
+        )
+    );
+}
+
 macro_rules! contract {
     ($($name:ident),* $(,)?) => {
         mod fake {
@@ -275,6 +297,7 @@ contract!(
     posting_into_an_archived_customer_post_works,
     unknown_message_fetches_as_none,
     unknown_customer_post_is_not_found,
+    customer_post_url_opens_the_post_in_discord,
 );
 
 /// Real Discord only: a post retried after a lost answer carries the same
