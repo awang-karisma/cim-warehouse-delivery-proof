@@ -7,5 +7,6 @@ pub mod indonesian_date;
 pub mod notice;
 mod proof_folder;
 pub mod proof_forum;
+pub mod settings;
 pub mod upload_engine;
 mod upload_ledger;

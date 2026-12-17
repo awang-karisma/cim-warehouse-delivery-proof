@@ -1,8 +1,8 @@
 //! Bukti Kirim (warehouse-delivery-proof): uploads delivery Proof Photos from the Proof Folder
 //! to the company's Discord server (see GLOSSARY.md and docs/adr/).
-//! The app itself is not built yet; this binary carries the embedded build info.
 
 mod build_info;
+mod upload_now_view;
 
 fn main() {
     if std::env::args()
@@ -12,9 +12,5 @@ fn main() {
         println!("{}", build_info::long_version());
         return;
     }
-    println!(
-        "{}\n{}\nThe app is not implemented yet.",
-        build_info::DISPLAY_NAME,
-        build_info::long_version()
-    );
+    upload_now_view::run_standalone(build_info::DISPLAY_NAME);
 }
