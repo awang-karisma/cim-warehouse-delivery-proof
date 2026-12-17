@@ -1,0 +1,9 @@
+[package]
+name = "warehouse-delivery-proof"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+
+[build-dependencies]
+winresource = "0.1.34"

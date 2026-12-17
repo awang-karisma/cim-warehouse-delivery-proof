@@ -1,0 +1,200 @@
+name: CI & Release
+
+# Pushes to `dev` publish prereleases (vX.Y.Z-dev.N); pushes to `main` publish
+# stable releases, then merge the stable tag back into `dev`. Versions come from
+# Conventional Commits via semantic-release (release.config.mjs,
+# scripts/release.mjs). The planned version is baked into every binary
+# (build.rs) before the release is tagged, and the Windows and Linux builds are
+# attached to the GitHub release.
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Both branches share tags and backmerges. Never evict a queued stable release.
+  group: ${{ github.event_name == 'pull_request' && github.ref || 'warehouse-delivery-proof-release' }}
+  queue: max
+
+jobs:
+  verify:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
+  plan:
+    name: Plan release
+    needs: verify
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') &&
+      !startsWith(github.event.head_commit.message, 'chore(release):')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+      target: ${{ steps.plan.outputs.target }}
+      date: ${{ steps.plan.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.REPOSITORY_PUSH_ACCESS || github.token }}
+      - uses: ./.github/actions/release-tools
+      - name: Plan release from Conventional Commits
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.REPOSITORY_PUSH_ACCESS || github.token }}
+        run: node scripts/release.mjs plan
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    strategy:
+      matrix:
+        include:
+          - target: windows-x86_64
+            os: windows-latest
+            exe: warehouse-delivery-proof.exe
+          - target: linux-x86_64
+            os: ubuntu-latest
+            exe: warehouse-delivery-proof
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      APP_VERSION: ${{ needs.plan.outputs.version }}
+      APP_COMMIT: ${{ github.sha }}
+      APP_BUILD_DATE: ${{ needs.plan.outputs.date }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Check embedded version
+        run: |
+          out=$("target/release/${{ matrix.exe }}" --version)
+          echo "$out"
+          [[ $out == "warehouse-delivery-proof $APP_VERSION "* ]] || { echo "::error::binary reports '$out', expected $APP_VERSION"; exit 1; }
+
+      - name: Check Windows file properties
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $info = (Get-Item target/release/warehouse-delivery-proof.exe).VersionInfo
+          $info | Format-List ProductName, ProductVersion, FileVersion
+          if ($info.ProductVersion -ne $env:APP_VERSION) { throw "ProductVersion $($info.ProductVersion) != $env:APP_VERSION" }
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          base="warehouse-delivery-proof-${{ matrix.target }}-${APP_VERSION}"
+          if [[ $RUNNER_OS == Windows ]]; then
+            7z a "dist/$base.zip" "./target/release/${{ matrix.exe }}"
+          else
+            tar -czf "dist/$base.tar.gz" -C target/release "${{ matrix.exe }}"
+          fi
+          ls -la dist
+          echo "Built **$base** ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [plan, build]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      APP_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.REPOSITORY_PUSH_ACCESS || github.token }}
+      - uses: ./.github/actions/release-tools
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist
+
+      - name: Commit changelog, tag and publish GitHub release with binaries
+        env:
+          GITHUB_TOKEN: ${{ secrets.REPOSITORY_PUSH_ACCESS || github.token }}
+        run: node scripts/release.mjs publish
+
+      - name: Merge the stable tag back into dev
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin dev
+          git switch --detach FETCH_HEAD
+          git merge --ff -m "chore(sync): merge v${APP_VERSION} into dev" "refs/tags/v${APP_VERSION}"
+          git push origin HEAD:refs/heads/dev
+
+  release-pr:
+    name: Maintain dev → main PR
+    needs: [plan, publish]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/dev' && needs.plan.result == 'success' &&
+      (needs.plan.outputs.release != 'true' || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - name: Create or refresh release PR
+        env:
+          GH_TOKEN: ${{ secrets.REPOSITORY_PUSH_ACCESS || github.token }}
+        run: |
+          if git diff --quiet origin/main...HEAD; then exit 0; fi
+          body="$RUNNER_TEMP/release.md"
+          {
+            echo 'Use **Create a merge commit** to preserve the commits used for versioning.'
+            echo
+            echo '## Pending commits'
+            git log --no-merges --invert-grep --grep='^chore(release):' --format='- %s (%h)' origin/main..HEAD
+          } > "$body"
+          number=$(gh pr list --base main --head dev --state open --json number --jq '.[0].number')
+          if [[ -n $number ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -F "body=@$body" --silent
+          else
+            gh pr create --base main --head dev --title 'chore: merge dev into main' --body-file "$body"
+          fi
