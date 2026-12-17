@@ -1,5 +1,7 @@
-//! The main window: language switch and About. Later tickets add their views
-//! as further sections in [`MainWindow::render`].
+//! The main window: "Upload now", language switch and About. Later tickets add
+//! their views as further sections in [`MainWindow::render`].
+
+use std::sync::Arc;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
@@ -7,21 +9,34 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
 use gpui_kit::{
-    Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    div, px,
 };
 
 use super::{I18n, Shell, Translate};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
 use crate::i18n::{Language, Message};
+use crate::upload_now_view::{MakeEngine, UploadNowView};
 
-pub struct MainWindow;
+pub struct MainWindow {
+    upload_now: Entity<UploadNowView>,
+}
 
 impl MainWindow {
     pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Re-render as soon as the language changes.
         cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Shell>(|_, cx| cx.notify()).detach();
-        Self
+        let make_engine: MakeEngine = Arc::new(warehouse_delivery_proof::settings::upload_engine);
+        Self {
+            upload_now: cx.new(|_| UploadNowView::new(make_engine)),
+        }
+    }
+
+    fn upload_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        GroupBox::new()
+            .title(Label::new(cx.t("upload-heading")))
+            .child(self.upload_now.clone())
     }
 
     fn language_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -71,6 +86,7 @@ impl Render for MainWindow {
             .child(div().text_xl().child(DISPLAY_NAME))
             .child(Label::new(hint).text_color(cx.theme().muted_foreground))
             .children(error.map(|e| Label::new(cx.message(&e)).text_color(cx.theme().danger)))
+            .child(self.upload_section(cx))
             .child(self.language_section(cx))
             .child(self.about_section(cx))
     }

@@ -229,6 +229,34 @@ mod tests {
     }
 
     #[test]
+    fn every_key_the_core_can_emit_exists() {
+        let defined = keys(Language::Indonesian);
+        let missing: Vec<_> = warehouse_delivery_proof::notice::keys::ALL
+            .into_iter()
+            .filter(|key| !defined.contains(*key))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "core message keys missing from the catalogs: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn upload_result_uses_plural_forms() {
+        use warehouse_delivery_proof::notice::{Notice, keys};
+        let t = Translator::new(Language::English);
+        let result = |photos, deliveries| {
+            t.format(&Message::from(
+                &Notice::new(keys::UPLOAD_RESULT_UPLOADED)
+                    .count("photos", photos)
+                    .count("deliveries", deliveries),
+            ))
+        };
+        assert_eq!(result(1, 1), "Uploaded 1 photo from 1 delivery.");
+        assert_eq!(result(3, 2), "Uploaded 3 photos from 2 deliveries.");
+    }
+
+    #[test]
     fn language_names_and_ui_text_are_in_every_language() {
         for language in Language::ALL {
             let t = Translator::new(language);

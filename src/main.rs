@@ -15,6 +15,7 @@ mod i18n;
 mod paths;
 mod preferences;
 mod shell;
+mod upload_now_view;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

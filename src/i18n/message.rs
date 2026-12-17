@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use warehouse_delivery_proof::notice::{Notice, NoticeArg};
+
 /// One named argument of a [`Message`], passed to the Fluent pattern as `{ $name }`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -92,9 +94,37 @@ impl fmt::Display for Message {
     }
 }
 
+/// The core's [`Notice`] (key plus text or count arguments) as a [`Message`],
+/// so counts reach Fluent as numbers and select plural forms.
+impl From<&Notice> for Message {
+    fn from(notice: &Notice) -> Self {
+        notice.args.iter().fold(
+            Message::new(notice.key),
+            |message, (name, value)| match value {
+                NoticeArg::Text(text) => message.arg(name, text.as_str()),
+                NoticeArg::Count(count) => message.arg(name, *count),
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converts_a_notice_keeping_counts_as_numbers() {
+        let notice = Notice::new("k").arg("path", "/x").count("photos", 2);
+        let message = Message::from(&notice);
+        assert_eq!(message.key(), "k");
+        assert_eq!(
+            message.args(),
+            &[
+                ("path", Arg::Text("/x".into())),
+                ("photos", Arg::Number(2.0))
+            ]
+        );
+    }
 
     #[test]
     fn builds_key_and_args_in_order() {

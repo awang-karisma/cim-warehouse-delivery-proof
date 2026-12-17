@@ -1,0 +1,82 @@
+//! The "Upload now" section of the main window: one button and a result line.
+//! Text comes from the shell's translation system; the core's results and
+//! errors arrive as [`Notice`] message keys.
+
+use std::sync::Arc;
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::label::Label;
+use gpui_kit::*;
+use warehouse_delivery_proof::notice::{Notice, keys};
+use warehouse_delivery_proof::upload_engine::{EngineError, UploadEngine};
+
+use crate::i18n::Message;
+use crate::shell::Translate;
+
+/// Builds the engine for one pass (re-reading the settings each time).
+pub type MakeEngine = Arc<dyn Fn() -> Result<UploadEngine, EngineError> + Send + Sync>;
+
+pub struct UploadNowView {
+    make_engine: MakeEngine,
+    running: bool,
+    result: Option<Notice>,
+}
+
+impl UploadNowView {
+    pub fn new(make_engine: MakeEngine) -> Self {
+        Self {
+            make_engine,
+            running: false,
+            result: None,
+        }
+    }
+    fn upload_now(&mut self, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        self.running = true;
+        cx.notify();
+        let make_engine = self.make_engine.clone();
+        cx.spawn(async move |this, cx| {
+            let pass = cx
+                .background_executor()
+                .spawn(async move { make_engine().and_then(|engine| engine.upload_pass()) });
+            let notice = match pass.await {
+                Ok(report) => report.notice(),
+                Err(error) => error.notice().clone(),
+            };
+            this.update(cx, |view, cx| {
+                view.running = false;
+                view.result = Some(notice);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+impl Render for UploadNowView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let result_line = if self.running {
+            Some(cx.message(&Message::from(&Notice::new(keys::UPLOAD_NOW_RUNNING))))
+        } else {
+            self.result
+                .as_ref()
+                .map(|notice| cx.message(&Message::from(notice)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(
+                Button::new("upload-now")
+                    .primary()
+                    .label(cx.message(&Message::from(&Notice::new(keys::UPLOAD_NOW_BUTTON))))
+                    .loading(self.running)
+                    .on_click(cx.listener(|view, _, _, cx| view.upload_now(cx))),
+            )
+            .children(result_line.map(Label::new))
+    }
+}

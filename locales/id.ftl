@@ -22,3 +22,21 @@ about-build-date-unknown = Tidak tercatat (build lokal)
 
 ## Errors
 error-preferences-save = Pilihan bahasa tidak dapat disimpan: { $detail }
+
+## Unggah (pesan dari inti aplikasi; kunci tercantum di notice::keys::ALL)
+upload-heading = Unggah
+upload-now-button = Unggah sekarang
+upload-now-running = Mengunggah…
+upload-result-nothing-pending = Tidak ada yang perlu diunggah: semua foto sudah ada di Discord.
+upload-result-uploaded = { $photos } foto dari { $deliveries } pengiriman berhasil diunggah.
+upload-error-unauthorized = Discord menolak token bot. Periksa token lalu coba lagi.
+upload-error-missing-permission = Bot tidak memiliki izin yang diperlukan di forum bukti (melihat, membuat post, mengirim pesan, melampirkan file).
+upload-error-proof-forum-not-found = Forum bukti atau salah satu post pelanggannya sudah tidak ada di Discord.
+upload-error-discord-unavailable = Discord sedang tidak dapat dihubungi ({ $detail }). Coba lagi nanti.
+upload-error-discord-unexpected = Discord memberi jawaban yang tidak terduga: { $detail }
+upload-error-proof-folder-unreadable = Folder bukti { $path } tidak dapat dibaca: { $detail }
+upload-error-photo-unreadable = Foto { $path } tidak dapat dibaca: { $detail }
+upload-error-ledger = Catatan unggahan { $path } tidak dapat dibaca atau disimpan: { $detail }
+upload-error-settings-missing = File pengaturan { $path } tidak ditemukan.
+upload-error-settings-invalid = File pengaturan { $path } tidak valid: { $detail }
+upload-error-token-missing = Token bot belum diatur (variabel lingkungan { $variable }).
