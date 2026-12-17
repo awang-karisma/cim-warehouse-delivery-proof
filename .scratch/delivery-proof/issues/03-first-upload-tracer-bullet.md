@@ -25,7 +25,7 @@ Settings (Proof Folder, server, Proof Forum) come from a temporary config file i
 - [x] The same tests run against the real adapter on the live test server when the test bot token, test server id and Proof Forum id are in the environment, and skip with a clear message otherwise
 - [x] Engine tests use a temporary Proof Folder, the fake, a temporary ledger and a fixed clock, and check what lands in Discord: posts, labels and attachments
 - [x] The live tests title their Customer Posts with a unique run prefix and run one at a time
-- [ ] Manual: one real upload to the test server shows the photo in the right Customer Post with the right label. If no test bot exists yet, remind the maintainer to create the test bot token and test server first
+- [x] Manual: one real upload to the test server shows the photo in the right Customer Post with the right label. If no test bot exists yet, remind the maintainer to create the test bot token and test server first
 
 ## Comments
 
@@ -43,3 +43,6 @@ Implemented on `feat/03-first-upload`.
   - The view now sits in the main window's "Upload" section and renders through the shell's translation. `untranslated` and `run_standalone` are removed.
   - `Notice` arguments are typed: `.arg()` for text and `.count()` for numbers, which reach Fluent as numbers for plurals.
   - Both catalogs define every key in `notice::keys::ALL`, and an i18n test checks it.
+- **Verified on 2026-12-18:**
+  - With the test bot invited to the test server, all 12 Proof Forum contract tests pass, the 6 live ones included. This confirms that posting into an archived Customer Post works.
+  - The maintainer ran the app and clicked "Upload now". The 6 photos in `Puskesmas Ubung/2026-12-17/` appeared in Discord.
