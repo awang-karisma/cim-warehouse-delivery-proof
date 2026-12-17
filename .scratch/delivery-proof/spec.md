@@ -20,84 +20,85 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
 2. As Delivery Staff, I want to choose the Proof Folder with the OS folder picker, so that I can point the app at the folder I already copy photos into.
 3. As Delivery Staff, I want to paste the Discord bot token into the wizard, so that the app can post to the company server.
 4. As Delivery Staff, I want the wizard to check the bot token right away and say clearly if it is wrong, so that I don't finish setup with a broken connection.
-5. As Delivery Staff, I want to pick the Discord server, the category and the Proof Forum from lists the app fetches, so that I don't have to copy IDs by hand.
-6. As Delivery Staff, I want the wizard to warn me if the bot lacks permission to create posts or attach files in the chosen Proof Forum, so that uploads don't fail later.
-7. As Delivery Staff, I want to say whether the app starts when the computer starts, so that uploads keep happening without anyone remembering to open it.
-8. As Delivery Staff, I want to reopen and change any setup choice later from a settings screen, so that a new token or a moved forum doesn't mean reinstalling.
-9. As Delivery Staff, I want the bot token stored outside the Proof Folder, so that copying or sharing photos never leaks it.
+5. As Delivery Staff, I want the wizard to open Discord's invite page for the bot with exactly the permissions it needs, and to carry on once the bot has joined, so that I don't have to build invite links or look up permission numbers.
+6. As Delivery Staff, I want to pick the Discord server, the category and the Proof Forum from lists the app fetches, so that I don't have to copy IDs by hand.
+7. As Delivery Staff, I want the wizard to warn me if the bot lacks permission to create posts or attach files in the chosen Proof Forum, so that uploads don't fail later.
+8. As Delivery Staff, I want to say whether the app starts when the computer starts, so that uploads keep happening without anyone remembering to open it.
+9. As Delivery Staff, I want to reopen and change any setup choice later from a settings screen, so that a new token or a moved forum doesn't mean reinstalling.
+10. As Delivery Staff, I want the bot token stored outside the Proof Folder, so that copying or sharing photos never leaks it.
 
 ### Running in the background
 
-10. As Delivery Staff, I want the app to live in the system tray, so that it keeps working when its window is closed.
-11. As Delivery Staff, I want closing the window to hide it to the tray rather than quit, so that I don't stop uploads by accident.
-12. As Delivery Staff, I want "Show window" in the tray menu (and a double-click on the tray icon) to open the window, or bring the open one to the front, so that I never end up with two windows.
-13. As Delivery Staff, I want "Quit" in the tray menu to be the only way to stop the app, so that quitting is always deliberate.
-14. As Delivery Staff, I want the tray tooltip to show whether the app is idle, uploading, or has a problem, so that I can tell its state at a glance.
-15. As Delivery Staff, I want the app to start hidden in the tray when it starts with the computer, so that no window pops up at boot.
+11. As Delivery Staff, I want the app to live in the system tray, so that it keeps working when its window is closed.
+12. As Delivery Staff, I want closing the window to hide it to the tray rather than quit, so that I don't stop uploads by accident.
+13. As Delivery Staff, I want "Show window" in the tray menu (and a double-click on the tray icon) to open the window, or bring the open one to the front, so that I never end up with two windows.
+14. As Delivery Staff, I want "Quit" in the tray menu to be the only way to stop the app, so that quitting is always deliberate.
+15. As Delivery Staff, I want the tray tooltip to show whether the app is idle, uploading, or has a problem, so that I can tell its state at a glance.
+16. As Delivery Staff, I want the app to start hidden in the tray when it starts with the computer, so that no window pops up at boot.
 
 ### Organizing photos
 
-16. As Delivery Staff, I want to drop photos into `<Proof Folder>/<Customer name>/<YYYY-MM-DD>/`, so that each photo is attributed to the right Customer and Delivery Date with no extra typing.
-17. As Delivery Staff, I want a second visit to the same Customer on the same day to go in the same Delivery Folder, so that one Delivery holds all that day's photos.
-18. As Delivery Staff, I want the app to list Unplaced Photos (photos at the root, directly in a Customer folder, or in a wrongly named or impossible date folder), with the reason for each, so that I can move them into a valid Delivery Folder.
-19. As Delivery Staff, I want Unplaced Photos never to be uploaded, so that no photo gets attached to a guessed Customer or Delivery Date.
-20. As Delivery Staff, I want a Delivery Folder dated in the future to count as Unplaced, so that a typo in the year doesn't file proof under the wrong date.
-21. As Delivery Staff, I want a list of known Customer names, so that I spell a new Customer folder the same way as its existing Customer Post.
-22. As Delivery Staff, I want a warning when a Customer folder name differs from an existing Customer Post only by case or spacing, so that I don't create a duplicate Customer Post by accident.
-23. As Delivery Staff, I want files that aren't photos (videos, documents, OS thumbnails such as `Thumbs.db` or `.DS_Store`) ignored, so that only Proof Photos are uploaded.
+17. As Delivery Staff, I want to drop photos into `<Proof Folder>/<Customer name>/<YYYY-MM-DD>/`, so that each photo is attributed to the right Customer and Delivery Date with no extra typing.
+18. As Delivery Staff, I want a second visit to the same Customer on the same day to go in the same Delivery Folder, so that one Delivery holds all that day's photos.
+19. As Delivery Staff, I want the app to list Unplaced Photos (photos at the root, directly in a Customer folder, or in a wrongly named or impossible date folder), with the reason for each, so that I can move them into a valid Delivery Folder.
+20. As Delivery Staff, I want Unplaced Photos never to be uploaded, so that no photo gets attached to a guessed Customer or Delivery Date.
+21. As Delivery Staff, I want a Delivery Folder dated in the future to count as Unplaced, so that a typo in the year doesn't file proof under the wrong date.
+22. As Delivery Staff, I want a list of known Customer names, so that I spell a new Customer folder the same way as its existing Customer Post.
+23. As Delivery Staff, I want a warning when a Customer folder name differs from an existing Customer Post only by case or spacing, so that I don't create a duplicate Customer Post by accident.
+24. As Delivery Staff, I want files that aren't photos (videos, documents, OS thumbnails such as `Thumbs.db` or `.DS_Store`) ignored, so that only Proof Photos are uploaded.
 
 ### Uploading
 
-24. As Delivery Staff, I want new Pending Photos uploaded automatically soon after they appear, so that I don't have to press anything.
-25. As Delivery Staff, I want the app to wait until a photo has finished copying before uploading it, so that half-copied files are never uploaded.
-26. As Delivery Staff, I want an "Upload now" action, so that I can force an upload pass right away.
-27. As Delivery Staff, I want the app to find a Customer's existing Customer Post (including archived ones) by its exact name, so that each Customer keeps one Customer Post.
-28. As Delivery Staff, I want the app to create the Customer Post if none exists yet, so that a new Customer needs no manual Discord work.
-29. As Delivery Staff, I want each upload message labelled with the Delivery Date in Indonesian (e.g. "17 Desember 2026"), so that anyone scrolling the Customer Post can read the date.
-30. As Delivery Staff, I want a Delivery with more photos than one Discord message can hold split across several messages with the same label, so that large Deliveries upload completely.
-31. As Delivery Staff, I want HEIC photos converted to JPEG before upload, so that they preview inline in Discord.
-32. As Delivery Staff, I want converted photos to keep the orientation they had on the phone, so that proof isn't sideways.
-33. As Delivery Staff, I want photos too large for Discord's upload limit shrunk until they fit, so that no photo is stuck forever.
-34. As Delivery Staff, I want my original local files left unchanged by conversion, so that the app never damages the only copy before it's backed up.
-35. As Delivery Staff, I want a photo uploaded once only, even if the app restarts or the same photo is copied in twice, so that Customer Posts don't fill with duplicates.
-36. As Delivery Staff, I want photos added to a Delivery Folder after an earlier upload to go up as a new message with the same Delivery Date label, so that late photos still reach the right place.
-37. As Delivery Staff, I want uploads to survive no internet, Discord outages and rate limits by retrying later, so that nothing is lost when the connection drops.
-38. As Delivery Staff, I want a clear message when uploading stops for a reason I must fix (invalid token, missing permission, deleted Proof Forum), so that I know who to call.
-39. As Delivery Staff, I want the window to show upload progress (photos done of total, current Delivery), so that I know when it's safe to shut the PC down.
+25. As Delivery Staff, I want new Pending Photos uploaded automatically soon after they appear, so that I don't have to press anything.
+26. As Delivery Staff, I want the app to wait until a photo has finished copying before uploading it, so that half-copied files are never uploaded.
+27. As Delivery Staff, I want an "Upload now" action, so that I can force an upload pass right away.
+28. As Delivery Staff, I want the app to find a Customer's existing Customer Post (including archived ones) by its exact name, so that each Customer keeps one Customer Post.
+29. As Delivery Staff, I want the app to create the Customer Post if none exists yet, so that a new Customer needs no manual Discord work.
+30. As Delivery Staff, I want each upload message labelled with the Delivery Date in Indonesian (e.g. "17 Desember 2026"), so that anyone scrolling the Customer Post can read the date.
+31. As Delivery Staff, I want a Delivery with more photos than one Discord message can hold split across several messages with the same label, so that large Deliveries upload completely.
+32. As Delivery Staff, I want HEIC photos converted to JPEG before upload, so that they preview inline in Discord.
+33. As Delivery Staff, I want converted photos to keep the orientation they had on the phone, so that proof isn't sideways.
+34. As Delivery Staff, I want photos too large for Discord's upload limit shrunk until they fit, so that no photo is stuck forever.
+35. As Delivery Staff, I want my original local files left unchanged by conversion, so that the app never damages the only copy before it's backed up.
+36. As Delivery Staff, I want a photo uploaded once only, even if the app restarts or the same photo is copied in twice, so that Customer Posts don't fill with duplicates.
+37. As Delivery Staff, I want photos added to a Delivery Folder after an earlier upload to go up as a new message with the same Delivery Date label, so that late photos still reach the right place.
+38. As Delivery Staff, I want uploads to survive no internet, Discord outages and rate limits by retrying later, so that nothing is lost when the connection drops.
+39. As Delivery Staff, I want a clear message when uploading stops for a reason I must fix (invalid token, missing permission, deleted Proof Forum), so that I know who to call.
+40. As Delivery Staff, I want the window to show upload progress (photos done of total, current Delivery), so that I know when it's safe to shut the PC down.
 
 ### Responsible Staff and Courier
 
-40. As Delivery Staff, I want to set the Responsible Staff for a Delivery, so that the archive shows who was responsible for it.
-41. As Delivery Staff, I want to leave Responsible Staff unassigned at upload time, so that a missing name never blocks the backup.
-42. As Delivery Staff, I want to fill in or change the Responsible Staff after upload, so that the Delivery's Discord messages get updated in place.
-43. As Delivery Staff, I want to optionally record the Courier (e.g. "BSA") for a Delivery, alongside the Responsible Staff, so that the archive shows deliveries carried by an external company.
-44. As Delivery Staff, I want to pick Responsible Staff and Courier from names used before, so that spellings stay consistent.
+41. As Delivery Staff, I want to set the Responsible Staff for a Delivery, so that the archive shows who was responsible for it.
+42. As Delivery Staff, I want to leave Responsible Staff unassigned at upload time, so that a missing name never blocks the backup.
+43. As Delivery Staff, I want to fill in or change the Responsible Staff after upload, so that the Delivery's Discord messages get updated in place.
+44. As Delivery Staff, I want to optionally record the Courier (e.g. "BSA") for a Delivery, alongside the Responsible Staff, so that the archive shows deliveries carried by an external company.
+45. As Delivery Staff, I want to pick Responsible Staff and Courier from names used before, so that spellings stay consistent.
 
 ### Overview and verification
 
-45. As Delivery Staff, I want a table of Deliveries (Customer, Delivery Date, photo count, Pending count, Responsible Staff, Courier, status), so that I can see what's done and what's waiting.
-46. As Delivery Staff, I want to sort and filter that table by Customer and Delivery Date, so that I find a Delivery quickly.
-47. As Delivery Staff, I want to open a Delivery and see its uploaded Proof Photos in a gallery served from Discord, so that I can check what the archive holds without leaving the app.
-48. As Delivery Staff, I want a link from a Delivery to its Customer Post in Discord, so that I can share it with whoever asks for proof.
-49. As Delivery Staff, I want to mark a Delivery's local photos for freeing space, so that disk space is reclaimed once they're safe.
-50. As Delivery Staff, I want the app to check that every photo's Discord copy still exists right before deleting the local file, so that I never delete the last copy.
-51. As Delivery Staff, I want photos whose Discord copy is missing turned back into Pending Photos and uploaded again, so that something deleted in Discord is re-archived from the local copy.
-52. As Delivery Staff, I want removing a local file or Delivery Folder to never delete anything in Discord, so that Discord stays the archive.
-53. As Delivery Staff, I want Customer Posts that exist only in Discord to never create local folders, so that the Proof Folder holds only staging work.
+46. As Delivery Staff, I want a table of Deliveries (Customer, Delivery Date, photo count, Pending count, Responsible Staff, Courier, status), so that I can see what's done and what's waiting.
+47. As Delivery Staff, I want to sort and filter that table by Customer and Delivery Date, so that I find a Delivery quickly.
+48. As Delivery Staff, I want to open a Delivery and see its uploaded Proof Photos in a gallery served from Discord, so that I can check what the archive holds without leaving the app.
+49. As Delivery Staff, I want a link from a Delivery to its Customer Post in Discord, so that I can share it with whoever asks for proof.
+50. As Delivery Staff, I want to mark a Delivery's local photos for freeing space, so that disk space is reclaimed once they're safe.
+51. As Delivery Staff, I want the app to check that every photo's Discord copy still exists right before deleting the local file, so that I never delete the last copy.
+52. As Delivery Staff, I want photos whose Discord copy is missing turned back into Pending Photos and uploaded again, so that something deleted in Discord is re-archived from the local copy.
+53. As Delivery Staff, I want removing a local file or Delivery Folder to never delete anything in Discord, so that Discord stays the archive.
+54. As Delivery Staff, I want Customer Posts that exist only in Discord to never create local folders, so that the Proof Folder holds only staging work.
 
 ### Release and support
 
-54. As the maintainer, I want the window's About section and `--version` to show the embedded version and commit, so that I know which build the office PC runs.
-55. As the maintainer, I want a headless HEIC smoke-test mode, so that CI proves the bundled libheif DLLs load before a release is packaged.
-56. As the maintainer, I want the Windows build to ship `heif.dll` and `libde265.dll` next to the exe, so that HEIC conversion works on a clean Windows PC.
-57. As the maintainer, I want a log file in the app's data folder, so that I can diagnose failed uploads after the fact.
-58. As Delivery Staff, I want the app in Indonesian or English, so that I can use it in the language I read best.
-59. As Delivery Staff, I want the app to start in my computer's language (English for an English system, Indonesian otherwise), so that it's right without configuration.
-60. As Delivery Staff, I want to switch the language in setup and in settings, with the window updating right away, so that I can change it without restarting.
-61. As Delivery Staff, I want Customer Post message labels to stay in Indonesian whatever language the app shows, so that the archive reads consistently for everyone.
-62. As the maintainer, I want a missing or extra translation key to fail the tests, so that no screen ships half-translated.
-63. As the maintainer, I want the automated tests to run against a real test-only bot on its own Discord test server, prepared the way staff set up the real one, so that the Discord integration is proven against Discord itself and not only against a fake.
-64. As the maintainer, I want the live Discord tests to skip cleanly when the test credentials aren't present, so that anyone can run the test suite without access to the test server.
+55. As the maintainer, I want the window's About section and `--version` to show the embedded version and commit, so that I know which build the office PC runs.
+56. As the maintainer, I want a headless HEIC smoke-test mode, so that CI proves the bundled libheif DLLs load before a release is packaged.
+57. As the maintainer, I want the Windows build to ship `heif.dll` and `libde265.dll` next to the exe, so that HEIC conversion works on a clean Windows PC.
+58. As the maintainer, I want a log file in the app's data folder, so that I can diagnose failed uploads after the fact.
+59. As Delivery Staff, I want the app in Indonesian or English, so that I can use it in the language I read best.
+60. As Delivery Staff, I want the app to start in my computer's language (English for an English system, Indonesian otherwise), so that it's right without configuration.
+61. As Delivery Staff, I want to switch the language in setup and in settings, with the window updating right away, so that I can change it without restarting.
+62. As Delivery Staff, I want Customer Post message labels to stay in Indonesian whatever language the app shows, so that the archive reads consistently for everyone.
+63. As the maintainer, I want a missing or extra translation key to fail the tests, so that no screen ships half-translated.
+64. As the maintainer, I want the automated tests to run against a real test-only bot on its own Discord test server, prepared the way staff set up the real one, so that the Discord integration is proven against Discord itself and not only against a fake.
+65. As the maintainer, I want the live Discord tests to skip cleanly when the test credentials aren't present, so that anyone can run the test suite without access to the test server.
 
 ## Implementation Decisions
 
@@ -116,7 +117,7 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
   - post a message with a label and attachments, returning the message and attachment ids;
   - edit a message's label;
   - fetch a message to confirm it and its attachments still exist;
-  - list servers, categories and forums, and check permissions, for setup.
+  - identify the bot (its application id, and whether it is public) for the invite link, then list servers, categories and forums and check permissions, for setup.
 
   The production adapter talks to Discord's REST API with the bot token; no gateway connection is needed. It honours Discord's rate-limit headers, retries transient failures with backoff, and maps auth and permission failures to distinct errors that stop the pass. A later central server (ADR 0001) is a second adapter behind the same trait.
 - **Proof Folder scanner.** A pure function from a directory tree to Deliveries and Unplaced Photos.
