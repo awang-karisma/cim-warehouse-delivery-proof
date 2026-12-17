@@ -1,0 +1,11 @@
+//! The UI-free core of Bukti Kirim (see GLOSSARY.md and the delivery-proof spec).
+//! The window calls only [`upload_engine::UploadEngine`]; all Discord access sits
+//! behind the [`proof_forum::ProofForum`] port (ADR 0001).
+
+pub mod clock;
+pub mod indonesian_date;
+pub mod notice;
+mod proof_folder;
+pub mod proof_forum;
+pub mod upload_engine;
+mod upload_ledger;

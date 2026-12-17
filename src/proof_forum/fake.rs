@@ -1,0 +1,229 @@
+//! In-memory Proof Forum for tests. It behaves like Discord as far as the
+//! port contract goes (the same contract tests run against both), and lets a
+//! test look at everything that landed or make the next call fail.
+
+use std::sync::{Mutex, MutexGuard};
+
+use super::{
+    AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
+    PhotoAttachment, PostedMessage, ProofForum, ProofForumError,
+};
+
+/// Discord's limit on attachments per message.
+pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 10;
+
+/// A Customer Post and everything posted in it, first message included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeCustomerPost {
+    pub id: CustomerPostId,
+    pub title: String,
+    pub archived: bool,
+    pub messages: Vec<FakeMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeMessage {
+    pub id: MessageId,
+    pub label: String,
+    pub attachments: Vec<FakeAttachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeAttachment {
+    pub id: AttachmentId,
+    pub file_name: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: u64,
+    posts: Vec<FakeCustomerPost>,
+    fail_next_post_message: Option<ProofForumError>,
+    fail_next_call: Option<ProofForumError>,
+}
+
+impl State {
+    fn new_id(&mut self) -> String {
+        self.next_id += 1;
+        // Snowflake-like: increasing, so later things sort after earlier ones.
+        format!("{}", 1_000_000_000_000 + self.next_id)
+    }
+
+    fn take_failure(&mut self) -> Result<(), ProofForumError> {
+        match self.fail_next_call.take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn post_mut(&mut self, id: &CustomerPostId) -> Result<&mut FakeCustomerPost, ProofForumError> {
+        self.posts
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or(ProofForumError::NotFound)
+    }
+}
+
+#[derive(Default)]
+pub struct FakeProofForum {
+    state: Mutex<State>,
+}
+
+impl FakeProofForum {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Everything in the Proof Forum, in creation order.
+    pub fn customer_posts(&self) -> Vec<FakeCustomerPost> {
+        self.state().posts.clone()
+    }
+
+    /// The Customer Posts titled exactly `title`.
+    pub fn customer_posts_titled(&self, title: &str) -> Vec<FakeCustomerPost> {
+        self.customer_posts()
+            .into_iter()
+            .filter(|p| p.title == title)
+            .collect()
+    }
+
+    /// Archives a Customer Post, as Discord does after a period of inactivity.
+    pub fn archive(&self, post: &CustomerPostId) {
+        if let Ok(post) = self.state().post_mut(post) {
+            post.archived = true;
+        }
+    }
+
+    /// Deletes a message, as a Discord moderator could.
+    pub fn delete_message(&self, post: &CustomerPostId, message: &MessageId) {
+        if let Ok(post) = self.state().post_mut(post) {
+            post.messages.retain(|m| &m.id != message);
+        }
+    }
+
+    /// Makes the next `post_message` call fail with `error`, posting nothing.
+    pub fn fail_next_post_message(&self, error: ProofForumError) {
+        self.state().fail_next_post_message = Some(error);
+    }
+
+    /// Makes the next call of any kind fail with `error`.
+    pub fn fail_next_call(&self, error: ProofForumError) {
+        self.state().fail_next_call = Some(error);
+    }
+}
+
+impl ProofForum for FakeProofForum {
+    fn list_customer_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        Ok(state
+            .posts
+            .iter()
+            .map(|p| CustomerPost {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                archived: p.archived,
+            })
+            .collect())
+    }
+
+    fn create_customer_post(
+        &self,
+        title: &str,
+        first_message: &str,
+    ) -> Result<CustomerPost, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        // In a forum, the post and its first message share one id.
+        let id = state.new_id();
+        state.posts.push(FakeCustomerPost {
+            id: CustomerPostId(id.clone()),
+            title: title.to_owned(),
+            archived: false,
+            messages: vec![FakeMessage {
+                id: MessageId(id.clone()),
+                label: first_message.to_owned(),
+                attachments: Vec::new(),
+            }],
+        });
+        Ok(CustomerPost {
+            id: CustomerPostId(id),
+            title: title.to_owned(),
+            archived: false,
+        })
+    }
+
+    fn post_message(
+        &self,
+        post: &CustomerPostId,
+        label: &str,
+        photos: &[PhotoAttachment],
+    ) -> Result<PostedMessage, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        if let Some(error) = state.fail_next_post_message.take() {
+            return Err(error);
+        }
+        if photos.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+            return Err(ProofForumError::Unexpected(format!(
+                "{} attachments, Discord allows {MAX_ATTACHMENTS_PER_MESSAGE}",
+                photos.len()
+            )));
+        }
+        state.post_mut(post)?;
+        let message_id = MessageId(state.new_id());
+        let attachments: Vec<_> = photos
+            .iter()
+            .map(|photo| FakeAttachment {
+                id: AttachmentId(state.new_id()),
+                file_name: photo.file_name.clone(),
+                bytes: photo.bytes.clone(),
+            })
+            .collect();
+        let attachment_ids = attachments.iter().map(|a| a.id.clone()).collect();
+        let post = state.post_mut(post)?;
+        // Like Discord: a new message brings an archived post back.
+        post.archived = false;
+        post.messages.push(FakeMessage {
+            id: message_id.clone(),
+            label: label.to_owned(),
+            attachments,
+        });
+        Ok(PostedMessage {
+            message_id,
+            attachment_ids,
+        })
+    }
+
+    fn fetch_message(
+        &self,
+        post: &CustomerPostId,
+        message: &MessageId,
+    ) -> Result<Option<FetchedMessage>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        let post = state.post_mut(post)?;
+        Ok(post
+            .messages
+            .iter()
+            .find(|m| &m.id == message)
+            .map(|m| FetchedMessage {
+                id: m.id.clone(),
+                label: m.label.clone(),
+                attachments: m
+                    .attachments
+                    .iter()
+                    .map(|a| FetchedAttachment {
+                        id: a.id.clone(),
+                        file_name: a.file_name.clone(),
+                        size: a.bytes.len() as u64,
+                    })
+                    .collect(),
+            }))
+    }
+}
