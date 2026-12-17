@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use crate::heic;
+use warehouse_delivery_proof::heic;
 
 const USAGE: &str = "usage: warehouse-delivery-proof --heic-only IN OUT\n\
     A relative IN that doesn't exist in the working directory is looked up next to the \

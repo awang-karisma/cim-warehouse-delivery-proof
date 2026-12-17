@@ -407,3 +407,263 @@ fn scan_reports_pending_then_uploaded_photos() {
     assert_eq!(after.deliveries[0].uploaded_photos, [photo]);
     assert_eq!(world.attachment_count(), 1, "scan uploads nothing");
 }
+
+// HEIC/HEIF Proof Photos. Each fixture stores a 64x48 blue picture with a red
+// top-left quadrant; tests/fixtures/make-heic-fixtures.sh says how each one
+// must look the right way up.
+
+/// What Discord would show for an uploaded JPEG: its size and which corners are red.
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    width: u32,
+    height: u32,
+    red_corners: Vec<&'static str>,
+}
+
+fn shown(name: &str, red_corner: Option<&'static str>) -> Shown {
+    let (width, height) = if name == "landscape" {
+        (64, 48)
+    } else {
+        (48, 64)
+    };
+    Shown {
+        width,
+        height,
+        red_corners: red_corner.into_iter().collect(),
+    }
+}
+
+/// Decodes an uploaded attachment, which must be a JPEG that carries no
+/// orientation of its own (Discord would otherwise rotate it again).
+fn shown_jpeg(bytes: &[u8]) -> Shown {
+    use image::ImageDecoder;
+    assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]), "not a JPEG");
+    let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        decoder.orientation().unwrap(),
+        image::metadata::Orientation::NoTransforms
+    );
+    let image = image::DynamicImage::from_decoder(decoder)
+        .unwrap()
+        .to_rgb8();
+    let (w, h) = image.dimensions();
+    let red = |x: u32, y: u32| {
+        let [r, g, b] = image.get_pixel(x, y).0;
+        r > 200 && g < 60 && b < 60
+    };
+    let corners = [
+        ("top-left", 4, 4),
+        ("top-right", w - 5, 4),
+        ("bottom-left", 4, h - 5),
+        ("bottom-right", w - 5, h - 5),
+    ];
+    Shown {
+        width: w,
+        height: h,
+        red_corners: corners
+            .into_iter()
+            .filter(|&(_, x, y)| red(x, y))
+            .map(|(name, _, _)| name)
+            .collect(),
+    }
+}
+
+impl World {
+    /// The single attachment posted in `title`'s Customer Post, as (file name, bytes).
+    fn only_attachment(&self, title: &str) -> (String, Vec<u8>) {
+        let mut attachments: Vec<_> = self
+            .post(title)
+            .messages
+            .into_iter()
+            .flat_map(|m| m.attachments)
+            .collect();
+        assert_eq!(attachments.len(), 1, "{attachments:?}");
+        let attachment = attachments.remove(0);
+        (attachment.file_name, attachment.bytes)
+    }
+
+    /// Every file in the Proof Folder, relative and sorted.
+    fn proof_folder_files(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        let mut stack = vec![self.proof_folder.path().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let relative = path.strip_prefix(self.proof_folder.path()).unwrap();
+                    files.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+}
+
+#[test]
+fn a_heic_photo_is_uploaded_as_a_jpeg_and_the_original_stays_untouched() {
+    let world = World::new();
+    let original = world.put(
+        "Puskesmas Ubung/2026-12-17/IMG_0001.heic",
+        "upright-64x48.heic",
+    );
+
+    let report = world.engine().upload_pass().unwrap();
+
+    assert_eq!(report.uploaded_photos, 1);
+    assert!(report.photo_errors.is_empty(), "{:?}", report.photo_errors);
+    let (file_name, bytes) = world.only_attachment("Puskesmas Ubung");
+    assert_eq!(file_name, "IMG_0001.jpg");
+    assert_eq!(shown_jpeg(&bytes), shown("landscape", Some("top-left")));
+    assert_eq!(
+        world.photo_messages("Puskesmas Ubung"),
+        [("17 Desember 2026".to_owned(), names(&["IMG_0001.jpg"]))]
+    );
+    assert_eq!(
+        fs::read(&original).unwrap(),
+        fs::read(fixture_path("upright-64x48.heic")).unwrap(),
+        "the original is never modified"
+    );
+    assert_eq!(
+        world.proof_folder_files(),
+        ["Puskesmas Ubung/2026-12-17/IMG_0001.heic"],
+        "no converted file lands in the Proof Folder"
+    );
+}
+
+#[test]
+fn heic_and_heif_photos_are_recognised_in_any_case() {
+    let world = World::new();
+    world.put("Puskesmas Ubung/2026-12-17/a.heic", "upright-64x48.heic");
+    world.put("Puskesmas Ubung/2026-12-17/b.HEIC", "irot-90cw-64x48.heic");
+    world.put("Puskesmas Ubung/2026-12-17/c.heif", "exif6-64x48.heic");
+    world.put(
+        "Puskesmas Ubung/2026-12-17/d.Heif",
+        "irot-and-exif6-64x48.heic",
+    );
+
+    let report = world.engine().upload_pass().unwrap();
+
+    assert_eq!(report.uploaded_photos, 4);
+    assert_eq!(
+        world.photo_messages("Puskesmas Ubung"),
+        [(
+            "17 Desember 2026".to_owned(),
+            names(&["a.jpg", "b.jpg", "c.jpg", "d.jpg"])
+        )]
+    );
+    for message in world.post("Puskesmas Ubung").messages.iter().skip(1) {
+        for attachment in &message.attachments {
+            shown_jpeg(&attachment.bytes);
+        }
+    }
+}
+
+#[test]
+fn a_rotated_heic_arrives_upright() {
+    for fixture in [
+        "irot-90cw-64x48.heic",
+        "exif6-64x48.heic",
+        "irot-and-exif6-64x48.heic",
+    ] {
+        let world = World::new();
+        world.put("Puskesmas Ubung/2026-12-17/IMG_0001.HEIC", fixture);
+
+        world.engine().upload_pass().unwrap();
+
+        let (file_name, bytes) = world.only_attachment("Puskesmas Ubung");
+        assert_eq!(file_name, "IMG_0001.jpg", "{fixture}");
+        assert_eq!(
+            shown_jpeg(&bytes),
+            shown("portrait", Some("top-right")),
+            "{fixture}"
+        );
+    }
+}
+
+#[test]
+fn an_uploaded_heic_is_not_converted_or_uploaded_again_after_a_restart() {
+    let world = World::new();
+    let photo = world.put(
+        "Puskesmas Ubung/2026-12-17/IMG_0001.heic",
+        "irot-90cw-64x48.heic",
+    );
+    world.put(
+        "Puskesmas Ubung/2026-12-17/IMG_0001 (1).HEIC",
+        "irot-90cw-64x48.heic",
+    );
+    world.engine().upload_pass().unwrap();
+
+    let after_restart = world.engine().upload_pass().unwrap();
+
+    assert_eq!(after_restart.uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 1);
+    let scan = world.engine().scan().unwrap();
+    assert!(scan.deliveries[0].pending_photos.is_empty());
+    assert_eq!(scan.deliveries[0].uploaded_photos.len(), 2);
+    assert!(scan.deliveries[0].uploaded_photos.contains(&photo));
+}
+
+#[test]
+fn a_heic_that_fails_to_decode_is_a_photo_error_and_the_pass_goes_on() {
+    let world = World::new();
+    let broken = world
+        .proof_folder
+        .path()
+        .join("Apotek Sehat/2026-12-16/broken.heic");
+    world.put_bytes("Apotek Sehat/2026-12-16/broken.heic", b"not really a HEIC");
+    world.put("Apotek Sehat/2026-12-16/ok.jpg", "red-8x6.jpg");
+    world.put_bytes(
+        "Puskesmas Ubung/2026-12-17/only-broken.HEIF",
+        b"\0\0\0\x18ftypheic",
+    );
+    world.put("RS Sanglah/2026-12-17/IMG_0001.heic", "upright-64x48.heic");
+
+    let report = world.engine().upload_pass().unwrap();
+
+    assert_eq!((report.uploaded_photos, report.deliveries), (2, 2));
+    let mut failed: Vec<_> = report
+        .photo_errors
+        .iter()
+        .map(|notice| {
+            assert_eq!(notice.key, keys::ERROR_PHOTO_UNCONVERTIBLE);
+            assert!(keys::ALL.contains(&notice.key));
+            assert!(notice.get("detail").is_some(), "{notice}");
+            notice.get("path").unwrap()
+        })
+        .collect();
+    failed.sort();
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0], broken.display().to_string());
+    assert!(failed[1].ends_with("only-broken.HEIF"), "{failed:?}");
+    assert_eq!(report.notice().key, keys::UPLOAD_RESULT_WITH_FAILURES);
+    assert_eq!(report.notice().get("photos").as_deref(), Some("2"));
+    assert_eq!(report.notice().get("failed").as_deref(), Some("2"));
+    assert_eq!(
+        world.photo_messages("Apotek Sehat"),
+        [("16 Desember 2026".to_owned(), names(&["ok.jpg"]))]
+    );
+    assert_eq!(world.photo_messages("RS Sanglah").len(), 1);
+    assert!(
+        world
+            .forum
+            .customer_posts_titled("Puskesmas Ubung")
+            .is_empty(),
+        "no Customer Post for a Delivery with nothing that could be uploaded"
+    );
+
+    let scan = world.engine().scan().unwrap();
+    let apotek = &scan.deliveries[0];
+    assert_eq!(
+        apotek.pending_photos,
+        [broken],
+        "still Pending, to retry later"
+    );
+
+    let again = world.engine().upload_pass().unwrap();
+    assert_eq!(again.uploaded_photos, 0);
+    assert_eq!(again.photo_errors.len(), 2);
+    assert_eq!(world.attachment_count(), 2);
+}

@@ -85,6 +85,9 @@ pub mod keys {
     pub const UPLOAD_RESULT_NOTHING_PENDING: &str = "upload-result-nothing-pending";
     /// `photos`, `deliveries`: what the pass uploaded.
     pub const UPLOAD_RESULT_UPLOADED: &str = "upload-result-uploaded";
+    /// `photos`, `deliveries`, `failed`: what the pass uploaded, and how many
+    /// photos it couldn't (each reported on its own).
+    pub const UPLOAD_RESULT_WITH_FAILURES: &str = "upload-result-with-failures";
     /// Discord rejected the bot token.
     pub const ERROR_UNAUTHORIZED: &str = "upload-error-unauthorized";
     /// The bot lacks a permission in the Proof Forum.
@@ -99,6 +102,9 @@ pub mod keys {
     pub const ERROR_PROOF_FOLDER_UNREADABLE: &str = "upload-error-proof-folder-unreadable";
     /// `path`, `detail`: a Proof Photo can't be read.
     pub const ERROR_PHOTO_UNREADABLE: &str = "upload-error-photo-unreadable";
+    /// `path`, `detail`: a HEIC/HEIF Proof Photo can't be converted to JPEG.
+    /// Reported per photo; the pass goes on.
+    pub const ERROR_PHOTO_UNCONVERTIBLE: &str = "upload-error-photo-unconvertible";
     /// `path`, `detail`: the upload ledger can't be read or written.
     pub const ERROR_LEDGER: &str = "upload-error-ledger";
     /// `path`: the temporary settings file is missing.
@@ -108,11 +114,12 @@ pub mod keys {
     /// `variable`: the bot token environment variable is not set.
     pub const ERROR_TOKEN_MISSING: &str = "upload-error-token-missing";
 
-    pub const ALL: [&str; 15] = [
+    pub const ALL: [&str; 17] = [
         UPLOAD_NOW_BUTTON,
         UPLOAD_NOW_RUNNING,
         UPLOAD_RESULT_NOTHING_PENDING,
         UPLOAD_RESULT_UPLOADED,
+        UPLOAD_RESULT_WITH_FAILURES,
         ERROR_UNAUTHORIZED,
         ERROR_MISSING_PERMISSION,
         ERROR_PROOF_FORUM_NOT_FOUND,
@@ -120,6 +127,7 @@ pub mod keys {
         ERROR_DISCORD_UNEXPECTED,
         ERROR_PROOF_FOLDER_UNREADABLE,
         ERROR_PHOTO_UNREADABLE,
+        ERROR_PHOTO_UNCONVERTIBLE,
         ERROR_LEDGER,
         ERROR_SETTINGS_MISSING,
         ERROR_SETTINGS_INVALID,

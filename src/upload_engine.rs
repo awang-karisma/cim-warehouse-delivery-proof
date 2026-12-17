@@ -14,10 +14,9 @@ use sha2::{Digest, Sha256};
 use crate::clock::Clock;
 use crate::indonesian_date;
 use crate::notice::{Notice, keys};
+use crate::photo_preparation::{self, PrepareError};
 use crate::proof_folder::{self, DeliveryFolder};
-use crate::proof_forum::{
-    CustomerPost, CustomerPostId, PhotoAttachment, ProofForum, ProofForumError,
-};
+use crate::proof_forum::{CustomerPost, CustomerPostId, ProofForum, ProofForumError};
 use crate::upload_ledger::{UploadLedger, UploadedPhoto};
 
 /// Discord's limit on attachments per message. Splitting by total size too
@@ -79,12 +78,20 @@ pub struct UploadPassReport {
     pub uploaded_photos: usize,
     /// Deliveries that had at least one photo uploaded.
     pub deliveries: usize,
+    /// One message key per photo that couldn't be prepared for upload (a HEIC
+    /// that fails to decode). Those photos stay Pending; the pass went on.
+    pub photo_errors: Vec<Notice>,
 }
 
 impl UploadPassReport {
     /// The result line for the window.
     pub fn notice(&self) -> Notice {
-        if self.uploaded_photos == 0 {
+        if !self.photo_errors.is_empty() {
+            Notice::new(keys::UPLOAD_RESULT_WITH_FAILURES)
+                .count("photos", self.uploaded_photos)
+                .count("deliveries", self.deliveries)
+                .count("failed", self.photo_errors.len())
+        } else if self.uploaded_photos == 0 {
             Notice::new(keys::UPLOAD_RESULT_NOTHING_PENDING)
         } else {
             Notice::new(keys::UPLOAD_RESULT_UPLOADED)
@@ -167,8 +174,12 @@ impl UploadEngine {
     /// Uploads every Pending Photo: per Delivery, into the Customer Post
     /// titled exactly with the Customer's name (found among active and
     /// archived posts, or created), as messages labelled with the Indonesian
-    /// Delivery Date. Each photo is recorded in the ledger only once Discord
-    /// confirmed its message. Stops at the first error.
+    /// Delivery Date. HEIC/HEIF photos go up as upright JPEGs, converted on
+    /// the calling thread; the ledger keeps the original's content hash. Each
+    /// photo is recorded in the ledger only once Discord confirmed its
+    /// message. A photo that can't be converted is reported in
+    /// [`UploadPassReport::photo_errors`] and skipped; any other error stops
+    /// the pass.
     pub fn upload_pass(&self) -> Result<UploadPassReport, EngineError> {
         let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
         let mut ledger = self.open_ledger()?;
@@ -176,6 +187,7 @@ impl UploadEngine {
         let mut report = UploadPassReport {
             uploaded_photos: 0,
             deliveries: 0,
+            photo_errors: Vec::new(),
         };
         for folder in self.delivery_folders()? {
             let mut pending: Vec<HashedPhoto> = Vec::new();
@@ -194,22 +206,44 @@ impl UploadEngine {
             if pending.is_empty() {
                 continue;
             }
-            let post = self.customer_post(&folder.customer, &mut ledger, &mut posts)?;
             let label = indonesian_date::format(folder.delivery_date);
+            // Found or created only once a photo of the Delivery is ready to go up.
+            let mut post: Option<CustomerPostId> = None;
+            let mut uploaded_any = false;
             for batch in pending.chunks(MAX_PHOTOS_PER_MESSAGE) {
-                let attachments = batch
-                    .iter()
-                    .map(|photo| {
-                        Ok(PhotoAttachment {
-                            file_name: file_name(&photo.path),
-                            bytes: fs::read(&photo.path).map_err(|e| {
-                                EngineError::io(keys::ERROR_PHOTO_UNREADABLE, &photo.path, &e)
-                            })?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, EngineError>>()?;
+                let mut attachments = Vec::new();
+                let mut prepared = Vec::new();
+                for photo in batch {
+                    match photo_preparation::prepare(&photo.path) {
+                        Ok(attachment) => {
+                            attachments.push(attachment);
+                            prepared.push(photo);
+                        }
+                        Err(PrepareError::Unreadable(e)) => {
+                            return Err(EngineError::io(
+                                keys::ERROR_PHOTO_UNREADABLE,
+                                &photo.path,
+                                &e,
+                            ));
+                        }
+                        Err(PrepareError::Unconvertible(e)) => report.photo_errors.push(
+                            Notice::new(keys::ERROR_PHOTO_UNCONVERTIBLE)
+                                .arg("path", photo.path.display())
+                                .arg("detail", e),
+                        ),
+                    }
+                }
+                if attachments.is_empty() {
+                    continue;
+                }
+                let post = match &post {
+                    Some(post) => post.clone(),
+                    None => post
+                        .insert(self.customer_post(&folder.customer, &mut ledger, &mut posts)?)
+                        .clone(),
+                };
                 let posted = self.forum.post_message(&post, &label, &attachments)?;
-                let uploaded: Vec<_> = batch
+                let uploaded: Vec<_> = prepared
                     .iter()
                     .zip(posted.attachment_ids)
                     .map(|(photo, attachment_id)| UploadedPhoto {
@@ -225,8 +259,11 @@ impl UploadEngine {
                     .record_uploaded(&uploaded)
                     .map_err(|e| self.ledger_error(&e))?;
                 report.uploaded_photos += uploaded.len();
+                uploaded_any = true;
             }
-            report.deliveries += 1;
+            if uploaded_any {
+                report.deliveries += 1;
+            }
         }
         Ok(report)
     }
@@ -294,10 +331,4 @@ fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError>
             })
         })
         .collect()
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }

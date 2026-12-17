@@ -19,6 +19,8 @@ On Linux the build needs the libxcb and libxkbcommon development packages (see t
 
 HEIC photos are decoded by the native [libheif](https://github.com/strukturag/libheif) library with the [libde265](https://github.com/strukturag/libde265) HEVC decoder, through [`libheif-rs`](https://crates.io/crates/libheif-rs).
 
+Before upload, a HEIC/HEIF Pending Photo is converted the right way up to a quality-85 JPEG in the OS temp folder and sent in its place as `<name>.jpg`; the original is never changed, and the upload ledger keeps the original's content hash. Orientation comes from the HEIF rotation and mirror properties, which libheif applies; the EXIF Orientation tag is used only when a file has neither, since iPhones leave it set and applying both would rotate twice. A HEIC that fails to decode is reported for that photo and stays Pending, and the rest of the pass goes on. The engine-test fixtures come from [`tests/fixtures/make-heic-fixtures.sh`](tests/fixtures/make-heic-fixtures.sh).
+
 - **Linux:** install libheif 1.17 or later with its libde265 plugin to build and run (Debian/Ubuntu: `libheif-dev libheif-plugin-libde265`; Arch: `libheif`).
 - **Windows:** CI installs `libheif[core,libde265]` with vcpkg on the `x64-windows-release` triplet (decoder only, release only) and ships `heif.dll` and `libde265.dll` next to the exe. To build locally, do the same and set `VCPKG_ROOT`, `VCPKGRS_TRIPLET=x64-windows-release` and `VCPKGRS_DYNAMIC=1`; the exe only starts with the two DLLs beside it or on `PATH`.
 
@@ -73,7 +75,7 @@ Until ticket 09's wizard exists, the app reads its settings from `settings.json`
 }
 ```
 
-`time_zone` is optional (default: the computer's own). "Upload now" uploads the JPEG and PNG Proof Photos of every `<Customer>/<YYYY-MM-DD>/` Delivery Folder into the Customer Post titled with the Customer's name, labelled with the Indonesian Delivery Date. What was uploaded is recorded in `upload-ledger.json` in the app's data folder, so nothing goes up twice.
+`time_zone` is optional (default: the computer's own). "Upload now" uploads the JPEG, PNG and HEIC/HEIF Proof Photos of every `<Customer>/<YYYY-MM-DD>/` Delivery Folder into the Customer Post titled with the Customer's name, labelled with the Indonesian Delivery Date. What was uploaded is recorded in `upload-ledger.json` in the app's data folder, so nothing goes up twice.
 
 ## Live Discord tests
 

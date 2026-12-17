@@ -3,8 +3,10 @@
 //! behind the [`proof_forum::ProofForum`] port (ADR 0001).
 
 pub mod clock;
+pub mod heic;
 pub mod indonesian_date;
 pub mod notice;
+mod photo_preparation;
 mod proof_folder;
 pub mod proof_forum;
 pub mod settings;

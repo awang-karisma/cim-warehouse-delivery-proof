@@ -20,6 +20,8 @@ pub struct UploadNowView {
     make_engine: MakeEngine,
     running: bool,
     result: Option<Notice>,
+    /// Per-photo problems of the last pass, shown under the result line.
+    photo_errors: Vec<Notice>,
 }
 
 impl UploadNowView {
@@ -28,6 +30,7 @@ impl UploadNowView {
             make_engine,
             running: false,
             result: None,
+            photo_errors: Vec::new(),
         }
     }
     fn upload_now(&mut self, cx: &mut Context<Self>) {
@@ -41,13 +44,14 @@ impl UploadNowView {
             let pass = cx
                 .background_executor()
                 .spawn(async move { make_engine().and_then(|engine| engine.upload_pass()) });
-            let notice = match pass.await {
-                Ok(report) => report.notice(),
-                Err(error) => error.notice().clone(),
+            let (notice, photo_errors) = match pass.await {
+                Ok(report) => (report.notice(), report.photo_errors),
+                Err(error) => (error.notice().clone(), Vec::new()),
             };
             this.update(cx, |view, cx| {
                 view.running = false;
                 view.result = Some(notice);
+                view.photo_errors = photo_errors;
                 cx.notify();
             })
             .ok();
@@ -65,6 +69,14 @@ impl Render for UploadNowView {
                 .as_ref()
                 .map(|notice| cx.message(&Message::from(notice)))
         };
+        let photo_errors = if self.running {
+            Vec::new()
+        } else {
+            self.photo_errors
+                .iter()
+                .map(|notice| Label::new(cx.message(&Message::from(notice))))
+                .collect()
+        };
         div()
             .flex()
             .flex_col()
@@ -78,5 +90,6 @@ impl Render for UploadNowView {
                     .on_click(cx.listener(|view, _, _, cx| view.upload_now(cx))),
             )
             .children(result_line.map(Label::new))
+            .children(photo_errors)
     }
 }

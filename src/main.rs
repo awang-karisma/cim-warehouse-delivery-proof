@@ -12,7 +12,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod build_info;
-mod heic;
 mod heic_only;
 mod i18n;
 mod paths;

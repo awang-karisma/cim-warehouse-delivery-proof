@@ -92,14 +92,15 @@ fn delivery_date(name: &str) -> Option<Date> {
     .ok()
 }
 
-/// JPEG and PNG, by extension, case-insensitively. HEIC is ticket 06.
+/// JPEG, PNG and HEIC/HEIF, by extension, case-insensitively.
 fn is_photo(file_name: &str) -> bool {
     let Some((_, extension)) = file_name.rsplit_once('.') else {
         return false;
     };
-    ["jpg", "jpeg", "png"]
-        .iter()
-        .any(|e| extension.eq_ignore_ascii_case(e))
+    crate::heic::is_heic_file_name(file_name)
+        || ["jpg", "jpeg", "png"]
+            .iter()
+            .any(|e| extension.eq_ignore_ascii_case(e))
 }
 
 #[cfg(test)]
@@ -129,11 +130,21 @@ mod tests {
     }
 
     #[test]
-    fn photos_are_jpeg_and_png_by_extension() {
-        for name in ["a.jpg", "a.JPG", "a.jpeg", "a.Jpeg", "a.png", "a.PNG"] {
+    fn photos_are_jpeg_png_and_heic_by_extension() {
+        for name in [
+            "a.jpg", "a.JPG", "a.jpeg", "a.Jpeg", "a.png", "a.PNG", "a.heic", "a.HEIC", "a.heif",
+            "a.HeiF",
+        ] {
             assert!(is_photo(name), "{name}");
         }
-        for name in ["a.heic", "a.mp4", "Thumbs.db", "jpg", "a.jpg.txt"] {
+        for name in [
+            "a.mp4",
+            "Thumbs.db",
+            "jpg",
+            "heic",
+            "a.jpg.txt",
+            "a.heic.txt",
+        ] {
             assert!(!is_photo(name), "{name}");
         }
     }
