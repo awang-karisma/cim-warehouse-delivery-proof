@@ -21,6 +21,8 @@ mod upload_now_view;
 
 use std::process::ExitCode;
 
+use warehouse_delivery_proof::activity_log;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -31,8 +33,22 @@ fn main() -> ExitCode {
         println!("{}", build_info::long_version());
         return ExitCode::SUCCESS;
     }
+    open_log();
     shell::run(shell::Options {
         start_hidden: has("--start-hidden"),
     });
     ExitCode::SUCCESS
+}
+
+/// Sends the app's log records to the log file in its data folder (English,
+/// for the maintainer). The app runs without it if the file can't be opened.
+fn open_log() {
+    let Some(path) = activity_log::default_path() else {
+        eprintln!("no data folder for the log file");
+        return;
+    };
+    match activity_log::install(&path, activity_log::MAX_BYTES) {
+        Ok(()) => log::info!("{} started", build_info::long_version()),
+        Err(err) => eprintln!("cannot open the log file {}: {err}", path.display()),
+    }
 }

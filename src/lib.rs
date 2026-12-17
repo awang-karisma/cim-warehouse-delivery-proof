@@ -2,6 +2,7 @@
 //! The window calls only [`upload_engine::UploadEngine`]; all Discord access sits
 //! behind the [`proof_forum::ProofForum`] port (ADR 0001).
 
+pub mod activity_log;
 pub mod clock;
 pub mod heic;
 pub mod indonesian_date;

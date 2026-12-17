@@ -101,6 +101,7 @@ pub fn upload_engine() -> Result<UploadEngine, EngineError> {
     let path = settings_path();
     let settings = Settings::load(&path)?;
     let token = bot_token(|name| std::env::var(name).ok())?;
+    crate::activity_log::redact(&token);
     let forum = DiscordProofForum::new(&token, &settings.server_id, &settings.proof_forum_id);
     Ok(UploadEngine::new(
         settings.proof_folder.clone(),
