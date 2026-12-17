@@ -101,7 +101,8 @@ impl Translate for App {
     }
 }
 
-fn language(cx: &App) -> Language {
+/// The active language.
+pub fn language(cx: &App) -> Language {
     cx.global::<I18n>().0.language()
 }
 
@@ -169,7 +170,7 @@ fn show_window(cx: &mut App) {
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(560.), px(440.)),
+            size(px(900.), px(720.)),
             cx,
         ))),
         app_id: Some(env!("CARGO_PKG_NAME").to_owned()),

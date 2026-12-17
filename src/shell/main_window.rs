@@ -1,5 +1,6 @@
-//! The main window: "Upload now", language switch and About. Later tickets add
-//! their views as further sections in [`MainWindow::render`].
+//! The main window: "Upload now", the Deliveries table, language switch and
+//! About. Later tickets add their views as further sections in
+//! [`MainWindow::render`].
 
 use std::sync::Arc;
 
@@ -9,28 +10,46 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, px,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::{I18n, Shell, Translate};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
+use crate::deliveries::table_view::DeliveriesView;
 use crate::i18n::{Language, Message};
-use crate::upload_now_view::{MakeEngine, UploadNowView};
+use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
 
 pub struct MainWindow {
     upload_now: Entity<UploadNowView>,
+    deliveries: Entity<DeliveriesView>,
 }
 
 impl MainWindow {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Re-render as soon as the language changes.
         cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Shell>(|_, cx| cx.notify()).detach();
         let make_engine: MakeEngine = Arc::new(warehouse_delivery_proof::settings::upload_engine);
+        let upload_now = cx.new(|_| UploadNowView::new(make_engine.clone()));
+        let deliveries = cx.new(|cx| DeliveriesView::new(make_engine, window, cx));
+        // The table rescans after every pass.
+        cx.subscribe(&upload_now, |this, _, event: &UploadPassFinished, cx| {
+            this.deliveries.update(cx, |deliveries, cx| {
+                deliveries.upload_pass_finished(&event.0, cx)
+            });
+        })
+        .detach();
         Self {
-            upload_now: cx.new(|_| UploadNowView::new(make_engine)),
+            upload_now,
+            deliveries,
         }
+    }
+
+    fn deliveries_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        GroupBox::new()
+            .title(Label::new(cx.t("deliveries-heading")))
+            .child(self.deliveries.clone())
     }
 
     fn upload_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -81,7 +100,9 @@ impl Render for MainWindow {
         });
         let hint = cx.message(&Message::new("window-close-hint").arg("app", DISPLAY_NAME));
         v_flex()
+            .id("main-window")
             .size_full()
+            .overflow_y_scroll()
             .p_4()
             .gap_4()
             .bg(cx.theme().background)
@@ -91,6 +112,7 @@ impl Render for MainWindow {
             .children(error.map(|e| Label::new(cx.message(&e)).text_color(cx.theme().danger)))
             .children(upload_problem.map(|p| Label::new(p).text_color(cx.theme().danger)))
             .child(self.upload_section(cx))
+            .child(self.deliveries_section(cx))
             .child(self.language_section(cx))
             .child(self.about_section(cx))
     }

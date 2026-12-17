@@ -1,0 +1,492 @@
+//! The Deliveries section of the main window: filters, a GPUI Kit DataTable of
+//! the latest scan, and the Delivery detail view of a selected row. The rows,
+//! their sorting and their filtering come from the plain functions in
+//! [`super`]; this file only renders them.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::table::{
+    Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
+};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::*;
+use jiff::civil::Date;
+use warehouse_delivery_proof::notice::Notice;
+use warehouse_delivery_proof::upload_engine::{EngineError, ProofFolderScan, UploadPassReport};
+
+use super::detail_view::{DeliveryDetailView, DetailEvent};
+use super::{DeliveryRow, DeliveryStatus, Query, SortColumn, SortOrder, rows, visible};
+use crate::i18n::{self, Language, Message};
+use crate::shell::Translate;
+use crate::upload_now_view::MakeEngine;
+
+/// A date written out in the active language, e.g. "17 Desember 2026".
+pub fn format_date(cx: &App, date: Date) -> SharedString {
+    let month = cx.t(i18n::month_key(date));
+    cx.message(&i18n::date_message(date, &month))
+}
+
+/// Opens a Customer Post in the browser (or the Discord app, if it handles
+/// discord.com links).
+pub fn open_customer_post(url: &str, cx: &App) {
+    cx.open_url(url);
+}
+
+/// Table columns, in display order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Customer,
+    DeliveryDate,
+    Photos,
+    Pending,
+    Status,
+    Discord,
+}
+
+const COLUMNS: [Col; 6] = [
+    Col::Customer,
+    Col::DeliveryDate,
+    Col::Photos,
+    Col::Pending,
+    Col::Status,
+    Col::Discord,
+];
+
+/// The DataTable's data: every row of the latest scan, and which of them
+/// the query shows, in order.
+pub struct DeliveriesTable {
+    rows: Vec<DeliveryRow>,
+    query: Query,
+    shown: Vec<usize>,
+}
+
+impl DeliveriesTable {
+    fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            query: Query::default(),
+            shown: Vec::new(),
+        }
+    }
+
+    fn set_rows(&mut self, rows: Vec<DeliveryRow>) {
+        self.rows = rows;
+        self.apply();
+    }
+
+    fn apply(&mut self) {
+        self.shown = visible(&self.rows, &self.query);
+    }
+
+    fn row(&self, row_ix: usize) -> Option<&DeliveryRow> {
+        self.shown.get(row_ix).map(|&i| &self.rows[i])
+    }
+
+    fn sort_of(&self, column: SortColumn) -> ColumnSort {
+        match self.query.sort {
+            Some((c, SortOrder::Ascending)) if c == column => ColumnSort::Ascending,
+            Some((c, SortOrder::Descending)) if c == column => ColumnSort::Descending,
+            _ => ColumnSort::Default,
+        }
+    }
+}
+
+impl TableDelegate for DeliveriesTable {
+    fn columns_count(&self, _: &App) -> usize {
+        COLUMNS.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.shown.len()
+    }
+
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
+        match COLUMNS[col_ix] {
+            Col::Customer => Column::new("customer", cx.t("deliveries-column-customer"))
+                .width(px(220.))
+                .sort(self.sort_of(SortColumn::Customer)),
+            Col::DeliveryDate => {
+                Column::new("delivery-date", cx.t("deliveries-column-delivery-date"))
+                    .width(px(170.))
+                    .sort(self.sort_of(SortColumn::DeliveryDate))
+            }
+            Col::Photos => Column::new("photos", cx.t("deliveries-column-photos"))
+                .width(px(70.))
+                .text_right(),
+            Col::Pending => Column::new("pending", cx.t("deliveries-column-pending"))
+                .width(px(90.))
+                .text_right(),
+            Col::Status => Column::new("status", cx.t("deliveries-column-status")).width(px(150.)),
+            Col::Discord => Column::new("discord", cx.t("deliveries-column-discord"))
+                .width(px(110.))
+                .selectable(false),
+        }
+    }
+
+    fn perform_sort(
+        &mut self,
+        col_ix: usize,
+        sort: ColumnSort,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let column = match COLUMNS[col_ix] {
+            Col::Customer => SortColumn::Customer,
+            Col::DeliveryDate => SortColumn::DeliveryDate,
+            _ => return,
+        };
+        self.query.sort = match sort {
+            ColumnSort::Ascending => Some((column, SortOrder::Ascending)),
+            ColumnSort::Descending => Some((column, SortOrder::Descending)),
+            ColumnSort::Default => None,
+        };
+        self.apply();
+        cx.notify();
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let Some(row) = self.row(row_ix) else {
+            return div().into_any_element();
+        };
+        match COLUMNS[col_ix] {
+            Col::Customer => div().child(row.key.customer.clone()).into_any_element(),
+            Col::DeliveryDate => div()
+                .child(format_date(cx, row.key.delivery_date))
+                .into_any_element(),
+            Col::Photos => div().child(row.photo_count.to_string()).into_any_element(),
+            Col::Pending => div()
+                .child(row.pending_count.to_string())
+                .into_any_element(),
+            // In a row of their own, so the tag and the link keep their width.
+            Col::Status => h_flex()
+                .child(status_tag(row.status, cx))
+                .into_any_element(),
+            Col::Discord => match row.customer_post_url.clone() {
+                Some(url) => h_flex()
+                    .child(
+                        Button::new(("open-in-discord", row_ix))
+                            .link()
+                            .small()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .label(cx.t("deliveries-open-in-discord"))
+                            .tooltip(url.clone())
+                            .on_click(move |_, _, cx| {
+                                // The link, not the row: don't open the detail view too.
+                                cx.stop_propagation();
+                                open_customer_post(&url, cx);
+                            }),
+                    )
+                    .into_any_element(),
+                None => div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("—")
+                    .into_any_element(),
+            },
+        }
+    }
+
+    fn cell_text(&self, row_ix: usize, col_ix: usize, cx: &App) -> String {
+        let Some(row) = self.row(row_ix) else {
+            return String::new();
+        };
+        match COLUMNS[col_ix] {
+            Col::Customer => row.key.customer.clone(),
+            Col::DeliveryDate => format_date(cx, row.key.delivery_date).to_string(),
+            Col::Photos => row.photo_count.to_string(),
+            Col::Pending => row.pending_count.to_string(),
+            Col::Status => cx.t(row.status.key()).to_string(),
+            Col::Discord => row.customer_post_url.clone().unwrap_or_default(),
+        }
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, cx: &App) -> Option<SharedString> {
+        Some(self.cell_text(row_ix, col_ix, cx).into())
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let key = if self.rows.is_empty() {
+            "deliveries-empty"
+        } else {
+            "deliveries-none-match"
+        };
+        h_flex()
+            .size_full()
+            .justify_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(cx.t(key))
+    }
+}
+
+/// The status as a coloured tag.
+pub fn status_tag(status: DeliveryStatus, cx: &App) -> Tag {
+    let tag = match status {
+        DeliveryStatus::Uploaded => Tag::success(),
+        DeliveryStatus::Pending => Tag::warning(),
+        DeliveryStatus::Error => Tag::danger(),
+        DeliveryStatus::Empty => Tag::secondary(),
+    };
+    tag.small().child(cx.t(status.key()))
+}
+
+pub struct DeliveriesView {
+    make_engine: MakeEngine,
+    table: Entity<TableState<DeliveriesTable>>,
+    customer_filter: Entity<InputState>,
+    date_filter: Entity<DatePickerState>,
+    detail: Option<Entity<DeliveryDetailView>>,
+    /// The latest scan, kept to rebuild the rows when the pass result changes.
+    scan: Option<ProofFolderScan>,
+    /// The error the last upload pass stopped with, if it did.
+    failure: Option<EngineError>,
+    /// Why the latest scan failed.
+    scan_error: Option<Notice>,
+    scanning: bool,
+    /// A scan was asked for while one ran.
+    rescan: bool,
+    /// The language the column titles and placeholders were last set in.
+    language: Option<Language>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DeliveriesView {
+    /// Builds the section and starts the first scan.
+    pub fn new(make_engine: MakeEngine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let table = cx.new(|cx| {
+            TableState::new(DeliveriesTable::new(), window, cx)
+                .col_movable(false)
+                .row_selectable(true)
+        });
+        let customer_filter = cx.new(|cx| InputState::new(window, cx));
+        let date_filter = cx.new(|cx| DatePickerState::range(window, cx).date_format("%d/%m/%Y"));
+        let subscriptions = vec![
+            cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
+                if let TableEvent::SelectRow(row_ix) = event {
+                    this.open_detail(*row_ix, window, cx);
+                }
+            }),
+            cx.subscribe(&customer_filter, |this, input, event: &InputEvent, cx| {
+                if let InputEvent::Change = event {
+                    let text = input.read(cx).value().to_string();
+                    this.update_query(cx, |query| query.customer = text);
+                }
+            }),
+            cx.subscribe(&date_filter, |this, _, event: &DatePickerEvent, cx| {
+                let DatePickerEvent::Change(value) = event;
+                let (from, to) = (value.start(), value.end());
+                this.update_query(cx, |query| {
+                    query.from = from.map(|d| d.date());
+                    query.to = to.map(|d| d.date());
+                });
+            }),
+        ];
+        let mut view = Self {
+            make_engine,
+            table,
+            customer_filter,
+            date_filter,
+            detail: None,
+            scan: None,
+            failure: None,
+            scan_error: None,
+            scanning: false,
+            rescan: false,
+            language: None,
+            _subscriptions: subscriptions,
+        };
+        view.scan(cx);
+        view
+    }
+
+    /// Scans the Proof Folder off the UI thread and refreshes the table.
+    pub fn scan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            self.rescan = true;
+            return;
+        }
+        self.scanning = true;
+        cx.notify();
+        let make_engine = self.make_engine.clone();
+        cx.spawn(async move |this, cx| {
+            let scan = cx
+                .background_executor()
+                .spawn(async move { make_engine().and_then(|engine| engine.scan()) })
+                .await;
+            this.update(cx, |view, cx| {
+                view.scanning = false;
+                match scan {
+                    Ok(scan) => {
+                        view.scan = Some(scan);
+                        view.scan_error = None;
+                    }
+                    Err(error) => view.scan_error = Some(error.notice().clone()),
+                }
+                view.refresh_rows(cx);
+                if std::mem::take(&mut view.rescan) {
+                    view.scan(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// After an upload pass: remembers where it stopped, if it did, and rescans.
+    pub fn upload_pass_finished(
+        &mut self,
+        result: &Result<UploadPassReport, EngineError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.failure = result.as_ref().err().cloned();
+        self.scan(cx);
+    }
+
+    fn refresh_rows(&mut self, cx: &mut Context<Self>) {
+        let rows = self
+            .scan
+            .as_ref()
+            .map(|scan| rows(scan, self.failure.as_ref()))
+            .unwrap_or_default();
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |detail, cx| detail.refresh(&rows, cx));
+        }
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().set_rows(rows);
+            table.refresh(cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn update_query(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Query)) {
+        self.table.update(cx, |table, cx| {
+            let delegate = table.delegate_mut();
+            change(&mut delegate.query);
+            delegate.apply();
+            table.clear_selection(cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn open_detail(&mut self, row_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.table.read(cx).delegate().row(row_ix).cloned() else {
+            return;
+        };
+        let detail = cx.new(|_| DeliveryDetailView::new(row));
+        let subscription = cx.subscribe_in(
+            &detail,
+            window,
+            |this, _, event: &DetailEvent, _, cx| match event {
+                DetailEvent::Back => this.close_detail(cx),
+            },
+        );
+        self._subscriptions.push(subscription);
+        self.detail = Some(detail);
+        cx.notify();
+    }
+
+    fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.detail = None;
+        self.table.update(cx, |table, cx| table.clear_selection(cx));
+        cx.notify();
+    }
+
+    /// Re-titles the columns and the filter placeholder after a language switch.
+    fn retranslate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = crate::shell::language(cx);
+        if self.language == Some(language) {
+            return;
+        }
+        self.language = Some(language);
+        let placeholder = cx.t("deliveries-filter-customer");
+        self.customer_filter.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx)
+        });
+        self.table.update(cx, |table, cx| table.refresh(cx));
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(240.))
+                    .child(Input::new(&self.customer_filter).small().cleanable(true)),
+            )
+            .child(
+                div().w(px(240.)).child(
+                    DatePicker::new(&self.date_filter)
+                        .small()
+                        .cleanable(true)
+                        .number_of_months(2)
+                        .placeholder(cx.t("deliveries-filter-dates")),
+                ),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("scan-again")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .label(cx.t("deliveries-scan-button"))
+                    .loading(self.scanning)
+                    .on_click(cx.listener(|view, _, _, cx| view.scan(cx))),
+            )
+    }
+
+    fn status_line(&self, cx: &mut Context<Self>) -> Option<Label> {
+        if let Some(error) = &self.scan_error {
+            return Some(
+                Label::new(cx.message(&Message::from(error))).text_color(cx.theme().danger),
+            );
+        }
+        if self.scanning && self.scan.is_none() {
+            return Some(Label::new(cx.t("deliveries-scanning")));
+        }
+        let table = self.table.read(cx).delegate();
+        let total = table.rows.len();
+        (total > 0).then(|| {
+            Label::new(
+                cx.message(
+                    &Message::new("deliveries-shown")
+                        .arg("shown", table.shown.len())
+                        .arg("total", total),
+                ),
+            )
+            .text_color(cx.theme().muted_foreground)
+        })
+    }
+}
+
+impl Render for DeliveriesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.retranslate(window, cx);
+        if let Some(detail) = &self.detail {
+            return v_flex().gap_3().p_4().child(detail.clone());
+        }
+        v_flex()
+            .gap_3()
+            .p_4()
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .h(px(320.))
+                    .child(DataTable::new(&self.table).stripe(true).small()),
+            )
+            .children(self.status_line(cx))
+    }
+}

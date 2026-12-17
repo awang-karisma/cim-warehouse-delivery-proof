@@ -46,3 +46,51 @@ upload-error-ledger = Catatan unggahan { $path } tidak dapat dibaca atau disimpa
 upload-error-settings-missing = File pengaturan { $path } tidak ditemukan.
 upload-error-settings-invalid = File pengaturan { $path } tidak valid: { $detail }
 upload-error-token-missing = Token bot belum diatur (variabel lingkungan { $variable }).
+
+## Tabel pengiriman
+deliveries-heading = Pengiriman
+deliveries-column-customer = Pelanggan
+deliveries-column-delivery-date = Tanggal pengiriman
+deliveries-column-photos = Foto
+deliveries-column-pending = Menunggu
+deliveries-column-status = Status
+deliveries-column-discord = Discord
+deliveries-status-uploaded = Semua terunggah
+deliveries-status-pending = Menunggu unggah
+deliveries-status-error = Gagal
+deliveries-status-empty = Tidak ada foto
+deliveries-open-in-discord = Buka
+deliveries-not-uploaded = Belum ada di Discord
+deliveries-filter-customer = Saring menurut pelanggan
+deliveries-filter-dates = Tanggal pengiriman
+deliveries-scan-button = Pindai ulang
+deliveries-scanning = Memindai folder bukti…
+deliveries-empty = Belum ada pengiriman di folder bukti.
+deliveries-none-match = Tidak ada pengiriman yang cocok dengan saringan.
+deliveries-shown = Menampilkan { $shown } dari { $total } pengiriman.
+
+## Detail pengiriman
+delivery-detail-back = Kembali ke daftar pengiriman
+delivery-detail-customer = Pelanggan
+delivery-detail-delivery-date = Tanggal pengiriman
+delivery-detail-photos = Foto
+delivery-detail-pending = Menunggu
+delivery-detail-status = Status
+delivery-detail-error = Kesalahan unggah terakhir
+delivery-detail-open-in-discord = Buka post pelanggan di Discord
+delivery-detail-gone = Pengiriman ini sudah tidak ada di folder bukti.
+
+## Tanggal, mis. "17 Desember 2026"
+date-long = { $day } { $month } { $year }
+month-january = Januari
+month-february = Februari
+month-march = Maret
+month-april = April
+month-may = Mei
+month-june = Juni
+month-july = Juli
+month-august = Agustus
+month-september = September
+month-october = Oktober
+month-november = November
+month-december = Desember

@@ -8,13 +8,16 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 use warehouse_delivery_proof::notice::{Notice, keys};
-use warehouse_delivery_proof::upload_engine::{EngineError, UploadEngine};
+use warehouse_delivery_proof::upload_engine::{EngineError, UploadEngine, UploadPassReport};
 
 use crate::i18n::Message;
 use crate::shell::Translate;
 
 /// Builds the engine for one pass (re-reading the settings each time).
 pub type MakeEngine = Arc<dyn Fn() -> Result<UploadEngine, EngineError> + Send + Sync>;
+
+/// Emitted when an upload pass ends, with its result.
+pub struct UploadPassFinished(pub Result<UploadPassReport, EngineError>);
 
 pub struct UploadNowView {
     make_engine: MakeEngine,
@@ -23,6 +26,8 @@ pub struct UploadNowView {
     /// Per-photo problems of the last pass, shown under the result line.
     photo_errors: Vec<Notice>,
 }
+
+impl EventEmitter<UploadPassFinished> for UploadNowView {}
 
 impl UploadNowView {
     pub fn new(make_engine: MakeEngine) -> Self {
@@ -44,26 +49,27 @@ impl UploadNowView {
             let pass = cx
                 .background_executor()
                 .spawn(async move { make_engine().and_then(|engine| engine.upload_pass()) });
-            let outcome = pass.await;
+            let result = pass.await;
             this.update(cx, |view, cx| {
                 view.running = false;
-                view.result = match &outcome {
+                view.result = match &result {
                     Ok(report) => Some(report.notice()),
                     // The window shows it at the top until a pass succeeds.
                     Err(error) if error.needs_staff() => None,
                     Err(error) => Some(error.notice().clone()),
                 };
-                view.photo_errors = match &outcome {
+                view.photo_errors = match &result {
                     Ok(report) => report.photo_errors.clone(),
                     Err(_) => Vec::new(),
                 };
-                match outcome {
+                match &result {
                     Ok(_) => crate::shell::set_upload_problem(None, cx),
                     Err(error) if error.needs_staff() => {
                         crate::shell::set_upload_problem(Some(error.notice().clone()), cx)
                     }
                     Err(_) => {}
                 }
+                cx.emit(UploadPassFinished(result));
                 cx.notify();
             })
             .ok();

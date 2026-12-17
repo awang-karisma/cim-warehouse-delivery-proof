@@ -61,3 +61,54 @@ upload-error-ledger = The upload record { $path } can't be read or saved: { $det
 upload-error-settings-missing = The settings file { $path } is missing.
 upload-error-settings-invalid = The settings file { $path } is invalid: { $detail }
 upload-error-token-missing = The bot token isn't set (environment variable { $variable }).
+
+## Deliveries table
+deliveries-heading = Deliveries
+deliveries-column-customer = Customer
+deliveries-column-delivery-date = Delivery date
+deliveries-column-photos = Photos
+deliveries-column-pending = Pending
+deliveries-column-status = Status
+deliveries-column-discord = Discord
+deliveries-status-uploaded = All uploaded
+deliveries-status-pending = Pending
+deliveries-status-error = Error
+deliveries-status-empty = No photos
+deliveries-open-in-discord = Open
+deliveries-not-uploaded = Not in Discord yet
+deliveries-filter-customer = Filter by customer
+deliveries-filter-dates = Delivery dates
+deliveries-scan-button = Scan again
+deliveries-scanning = Scanning the proof folder…
+deliveries-empty = No deliveries in the proof folder yet.
+deliveries-none-match = No delivery matches the filter.
+deliveries-shown = Showing { $shown } of { $total ->
+    [one] 1 delivery
+   *[other] { $total } deliveries
+}.
+
+## Delivery detail
+delivery-detail-back = Back to deliveries
+delivery-detail-customer = Customer
+delivery-detail-delivery-date = Delivery date
+delivery-detail-photos = Photos
+delivery-detail-pending = Pending
+delivery-detail-status = Status
+delivery-detail-error = Last upload error
+delivery-detail-open-in-discord = Open the customer post in Discord
+delivery-detail-gone = This delivery is no longer in the proof folder.
+
+## Dates, e.g. "17 December 2026"
+date-long = { $day } { $month } { $year }
+month-january = January
+month-february = February
+month-march = March
+month-april = April
+month-may = May
+month-june = June
+month-july = July
+month-august = August
+month-september = September
+month-october = October
+month-november = November
+month-december = December

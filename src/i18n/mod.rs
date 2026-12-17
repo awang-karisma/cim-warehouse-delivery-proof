@@ -13,6 +13,7 @@ mod locale;
 mod message;
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use unic_langid::LanguageIdentifier;
 
@@ -58,6 +59,37 @@ impl Language {
             Language::English => ENGLISH_CATALOG,
         }
     }
+}
+
+/// Catalog keys of the month names, January first.
+const MONTH_KEYS: [&str; 12] = [
+    "month-january",
+    "month-february",
+    "month-march",
+    "month-april",
+    "month-may",
+    "month-june",
+    "month-july",
+    "month-august",
+    "month-september",
+    "month-october",
+    "month-november",
+    "month-december",
+];
+
+/// Catalog key of `date`'s month name.
+pub fn month_key(date: Date) -> &'static str {
+    MONTH_KEYS[usize::try_from(date.month() - 1).expect("month is 1..=12")]
+}
+
+/// A date written out in the active language, e.g. "17 Desember 2026" or
+/// "17 December 2026", given its month name in that language
+/// (the text of [`month_key`]).
+pub fn date_message(date: Date, month: &str) -> Message {
+    Message::new("date-long")
+        .arg("day", date.day().to_string())
+        .arg("month", month)
+        .arg("year", date.year().to_string())
 }
 
 /// Formats catalog messages in the active language, falling back to Indonesian
@@ -300,6 +332,35 @@ mod tests {
         t.set_language(Language::Indonesian);
         assert_eq!(t.language(), Language::Indonesian);
         assert_eq!(t.t("both"), "Keduanya");
+    }
+
+    #[test]
+    fn dates_are_written_out_in_the_active_language() {
+        use jiff::civil::date;
+        // As the window does it: the month name, then the whole date.
+        fn written(language: Language, d: jiff::civil::Date) -> String {
+            let t = Translator::new(language);
+            t.format(&date_message(d, &t.t(month_key(d))))
+        }
+        for month in 1..=12 {
+            for day in [1, 9, 28] {
+                let d = date(2026, month, day);
+                // The same text as the Indonesian labels posted to Discord.
+                assert_eq!(
+                    written(Language::Indonesian, d),
+                    warehouse_delivery_proof::indonesian_date::format(d)
+                );
+                assert!(!written(Language::English, d).contains("month-"), "{d}");
+            }
+        }
+        assert_eq!(
+            written(Language::English, date(2026, 12, 17)),
+            "17 December 2026"
+        );
+        assert_eq!(
+            written(Language::English, date(2027, 1, 5)),
+            "5 January 2027"
+        );
     }
 
     #[test]
