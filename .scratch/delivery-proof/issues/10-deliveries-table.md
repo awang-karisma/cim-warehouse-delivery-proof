@@ -11,7 +11,7 @@ Staff can sort and filter by Customer and Delivery Date, and open a Delivery's C
 
 **Blocked by:** 01, 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] The table lists every Delivery from the latest scan, with the columns above; Delivery Dates are shown in the active language's date format
 - [x] Sorting works on Customer and Delivery Date, and a filter narrows the table by Customer name and by date range
@@ -22,7 +22,7 @@ Staff can sort and filter by Customer and Delivery Date, and open a Delivery's C
 
 ## Comments
 
-- **Done on `feat/deliveries-table`.** The table and detail view live in `src/deliveries/` (`mod.rs` holds the plain rows, status, sort and filter functions with unit tests; `table_view.rs` and `detail_view.rs` are the GPUI views). The main window only gains a "Deliveries" section, and `UploadNowView` emits `UploadPassFinished` so the table rescans after every pass. A "Scan again" button rescans on demand; ticket 07's automatic passes should emit the same event.
+- **Landed on `dev` in `e0d2058` and `13c85a6`.** The table and detail view live in `src/deliveries/` (`mod.rs` holds the plain rows, status, sort and filter functions with unit tests; `table_view.rs` and `detail_view.rs` are the GPUI views). The main window only gains a "Deliveries" section, and `UploadNowView` emits `UploadPassFinished` so the table rescans after every pass. A "Scan again" button rescans on demand; ticket 07's automatic passes should emit the same event.
 - **Engine interface:** `DeliveryScan::customer_post_url` (set only once a photo of that Delivery is uploaded), `ProofForum::customer_post_url` (`https://discord.com/channels/<server>/<post>`, built from ids with no Discord call) and `EngineError::delivery()`, naming the Delivery a failed pass stopped at. That is where the "error" status comes from: the row shows Error while that Delivery still has Pending Photos, until the next pass. The error is not kept across restarts.
 - **Deviation:** a fourth status, "No photos", for an empty Delivery Folder, which would otherwise show as "all uploaded".
 - **Defaults:** newest Delivery Date first. Sorting is by the column's sort icon (GPUI Kit cycles descending, ascending, off; off means the scan order, Customer then date). The Customer filter matches part of the name, ignoring case. The date range is inclusive and uses GPUI Kit's range DatePicker.

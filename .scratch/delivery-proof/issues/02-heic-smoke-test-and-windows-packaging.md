@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] `--heic-only IN OUT` decodes a HEIC photo with libheif and writes a quality-85 JPEG; it exits non-zero with an error on failure
 - [x] A small sample HEIC is bundled for the smoke test and found next to the executable
@@ -16,7 +16,7 @@
 
 ## Comments
 
-- Implemented on branch `feat/02-heic-packaging`. Conversion lives in `src/heic.rs` (`decode`, `encode_jpeg`, `convert_to_jpeg`) for reuse by ticket 06; the CLI mode is `src/heic_only.rs`.
+- Landed on `dev` in `5d863ef` and `88721c4`, merged with the HEIC conversion in `178affd`. Conversion lives in `src/heic.rs` (`decode`, `encode_jpeg`, `convert_to_jpeg`) for reuse by ticket 06; the CLI mode is `src/heic_only.rs`.
 - **CI pending:** the workflow changes were checked locally only (actionlint 1.7.12, `bash -n` on every `run:` script, and the Linux stage, version, smoke-test and package steps run against a local release build). The Windows vcpkg, DLL copy, 7-Zip listing and smoke-test steps run for the first time when the maintainer pushes. actionlint's only complaint, `concurrency.queue`, predates this ticket.
 - **Deviation:** `libheif-rs` is pinned `=3.0.0` as in the findings, but with `default-features = false, features = ["image", "v1_17"]` instead of the default `latest` (libheif ≥ 1.23 API). Ubuntu's `libheif-dev` is older than 1.23 (24.04 ships 1.17.6), so the default would fail the Linux pkg-config probe. Nothing used needs a newer API; raise the feature when the runners' libheif allows.
 - **Lookup next to the exe:** a relative `IN` that doesn't exist in the working directory is resolved next to `current_exe()`. CI runs `--heic-only sample.heic smoke.jpg` from a sibling `smoke/` folder, so it proves that lookup as well as DLL loading. `tests/heic_only.rs` covers the same by copying the binary and the sample into a temp folder.

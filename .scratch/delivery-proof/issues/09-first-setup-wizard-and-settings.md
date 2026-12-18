@@ -12,7 +12,7 @@ The bot token is stored in the OS credential store. A settings screen lets staff
 
 **Blocked by:** 01, 03
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [x] The wizard opens on first launch, or whenever settings are incomplete, and the upload pass doesn't run until setup is complete
 - [x] The language step comes first and switches the wizard's language immediately
@@ -41,3 +41,4 @@ The bot token is stored in the OS credential store. A settings screen lets staff
 - Remaining: credentialed live setup contract when test credentials are supplied.
 - Follow-up fixes: restore the main window after saving edited settings, reload dependent Discord lists, guard permission responses against changed selections, preserve saved selections and start-on-boot, open the invite automatically, and refresh the boot toggle. `cargo check --all-targets` and `cargo test` passed (127 tests). Credentialed live setup remains unverified.
 - Residual review findings outside this fix: Discord permission overwrite calculation and Windows hidden-file attributes need focused investigation and tests.
+- Landed on `dev` in `e9a0a76` and `18ee77b`. Left for a human: run the live setup test with the test-server credentials from `.env` (see `.env.example`) and tick the last box.

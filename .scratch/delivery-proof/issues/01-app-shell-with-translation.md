@@ -6,7 +6,7 @@ All UI text comes from the translation system, with Indonesian and English catal
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [x] The tray icon appears with "Show window" and "Quit" items on Linux and Windows; its tooltip shows the display name
 - [x] Closing the window leaves the app running in the tray; "Show window" and a double-click reopen it, or bring the existing window to the front
@@ -22,7 +22,7 @@ All UI text comes from the translation system, with Indonesian and English catal
 
 ## Comments
 
-Implemented on branch `feat/01-app-shell` (2026-12-18).
+Landed on `dev` in `28d29f1` and `2e69d7b` (2026-12-18). Only the Windows manual check below is left, for a human on the office PC.
 
 - **Pending: Windows manual check** (last box) on the office PC: tray icon and both menu items, tooltip "Bukti Kirim", double-click and "Show window" re-activating the existing window (never a second one), closing the window to the tray, `--start-hidden` showing only the tray icon, "Quit" exiting, the language switch updating window and tray menu, and the choice surviving a restart. The Windows build was not compiled locally (no Windows target on the dev machine); CI is the first Windows compile.
 - **Verified on Linux (Hyprland, Wayland)** with a debug build: tray menu items and tooltip read over D-Bus (`busctl`); "Show window" and SNI Activate bring back the same single window; closing the window (`hyprctl`) leaves the process and tray running; "Quit" exits; `--start-hidden` opens no window; first language is English for `LANG=en_US.UTF-8` and Indonesian for `id_ID` and `de_DE`; switching to Bahasa Indonesia (clicked via the GPUI Kit driver) re-rendered the window and relabelled the tray menu at once, wrote `language = "id"` to `preferences.toml`, and a restart under an English locale came up in Indonesian.

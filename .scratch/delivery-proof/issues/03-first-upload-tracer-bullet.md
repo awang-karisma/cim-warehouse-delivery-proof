@@ -14,7 +14,7 @@ Settings (Proof Folder, server, Proof Forum) come from a temporary config file i
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] A scan of the Proof Folder finds valid Delivery Folders (exactly `<Customer>/<YYYY-MM-DD>/`, a real calendar date) and their JPEG and PNG Proof Photos; anything else is simply not uploaded (ticket 04 reports it)
 - [x] An upload pass finds the Customer Post by exact title, searching active and archived posts, or creates it, then posts the Delivery's Pending Photos in one message labelled with the Indonesian Delivery Date
@@ -29,7 +29,7 @@ Settings (Proof Folder, server, Proof Forum) come from a temporary config file i
 
 ## Comments
 
-Implemented on `feat/03-first-upload`.
+Landed on `dev` in `755dc19`, `31dc2fb` and `91d54ac`; the first real upload is recorded in `fc5f513`.
 
 - **Pending, manual real upload:** not done. No test bot exists yet. The maintainer must first create the test-only bot token and the test Discord server (bot invited with production permissions, a category holding an empty forum channel as the Proof Forum). Then, with `settings.json` and `BUKTI_KIRIM_DISCORD_TOKEN` set (see README), click "Upload now" and check that the photo shows in the right Customer Post with the right label.
 - **Live contract tests not yet run against Discord:** the suite in `tests/proof_forum_contract.rs` passes against the fake. Its live half skips until `BUKTI_KIRIM_TEST_DISCORD_TOKEN`, `BUKTI_KIRIM_TEST_SERVER_ID` and `BUKTI_KIRIM_TEST_PROOF_FORUM_ID` are set. The adapter's HTTP path was checked against discord.com with a bogus token: list, create and post all map to `Unauthorized`. Through the window (GPUI Kit driver) the result line showed `upload-error-unauthorized`. Two assumptions only the live run can confirm: posting into an archived Customer Post unarchives it, and the test helper may archive a post the bot created (thread owner, no Manage Threads).
@@ -39,7 +39,7 @@ Implemented on `feat/03-first-upload`.
 - **Customer Post lookup:** the ledger remembers each Customer's post id. Otherwise the engine lists the active and archived posts once per pass and uses the oldest exact-title match, or creates the post with the Customer name as its first message.
 - **Ledger:** `upload-ledger.json`, written atomically (temp file and rename). A corrupt ledger is an error (`upload-error-ledger`), never treated as empty, so it can't cause a mass re-upload.
 - **Not built here:** progress events and the "settled file" quiet period from the spec. Both belong with automatic uploads (07).
-- **Merged with 01 (integration branch `feat/01-03-integration`):**
+- **Merged with 01 (`2e69d7b`, `91d54ac`):**
   - The view now sits in the main window's "Upload" section and renders through the shell's translation. `untranslated` and `run_standalone` are removed.
   - `Notice` arguments are typed: `.arg()` for text and `.count()` for numbers, which reach Fluent as numbers for plurals.
   - Both catalogs define every key in `notice::keys::ALL`, and an i18n test checks it.

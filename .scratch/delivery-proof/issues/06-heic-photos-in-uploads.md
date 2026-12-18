@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [x] HEIC and HEIF photos (any case of extension) are converted to quality-85 JPEG in a temp or cache location and uploaded in place of the original
 - [x] EXIF orientation is applied before encoding, so a rotated sample arrives upright
@@ -16,7 +16,7 @@
 
 ## Comments
 
-Implemented on `feat/heic-uploads`.
+Landed on `dev` in `d258ce4`. Only the Samsung phone check below is left, for a human with a staff phone.
 
 - **Module move:** `src/heic.rs` moved from the binary into the library crate (`warehouse_delivery_proof::heic`), so the engine and `--heic-only` share it. `src/heic_only.rs` now imports it from the library; `tests/heic_only.rs` passes unchanged.
 - **Photo preparation:** `src/photo_preparation.rs` turns a Pending Photo into its attachment. JPEG and PNG go up unchanged. HEIC/HEIF (`heic::is_heic_file_name`, any case) goes through `heic::convert_to_jpeg` into `<OS temp>/warehouse-delivery-proof-<pid>-<n>.jpg`, is read back, and is deleted afterwards. It is uploaded as `<name>.jpg`. The scanner (`proof_folder::is_photo`) now counts `.heic`/`.heif` as Proof Photos.

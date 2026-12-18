@@ -4,7 +4,7 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] The real Discord adapter honours Discord's rate-limit headers and retries transient failures (network errors, 5xx) with backoff
 - [x] An auth failure, a missing permission and a missing Proof Forum each map to a distinct error that stops the pass and is reported as a message key
@@ -15,7 +15,7 @@
 
 ## Comments
 
-Implemented on `feat/upload-resilience`.
+Landed on `dev` in `148af5e`, `bc0e742`, `d3321fb` and `b7503a9`.
 
 - **Adapter layer:** every request goes through `DiscordProofForum::send`, which owns rate limits, retries and the error mapping, so new endpoints (the setup wizard's) inherit them by calling `send`. HTTP goes through a public `Transport` trait (production: `ureq`) and waits through an injectable `Sleep`; tests set them with `with_transport` and `with_sleep`.
 - **Retries:** network errors and 5xx get 5 attempts with 1, 2, 4 and 8 s backoff (a 503's `Retry-After` is honoured if longer), then `Unavailable`. A 429 waits out `retry_after` up to 5 times; a wait over 60 s is reported as `Unavailable` at once. An empty bucket (`X-RateLimit-Remaining: 0`) is waited out before the next request, not after the last one. The bucket wait is global, not per bucket: simpler and safe for one client, slightly slower.
