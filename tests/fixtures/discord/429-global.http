@@ -1,0 +1,8 @@
+# A global 429 in the shape Discord documents: no bucket headers, X-RateLimit-Global.
+HTTP/2 429
+content-type: application/json
+retry-after: 1
+x-ratelimit-global: true
+x-ratelimit-scope: global
+
+{"message": "You are being rate limited.", "retry_after": 0.75, "global": true}

@@ -1,0 +1,5 @@
+# A Discord 503 in the shape its API returns while overloaded.
+HTTP/2 503
+content-type: application/json
+
+{"message": "upstream connect error or disconnect/reset before headers. reset reason: overflow", "code": 0}

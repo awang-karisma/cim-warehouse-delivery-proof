@@ -1,0 +1,489 @@
+//! The upload engine: the core's single public entry point. The window calls
+//! only this. It is built from the Proof Folder, a Proof Forum port, an
+//! upload ledger location and a clock, and is blocking: run it off the UI
+//! thread.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use jiff::civil::Date;
+use sha2::{Digest, Sha256};
+
+use crate::clock::Clock;
+use crate::indonesian_date;
+use crate::notice::{Notice, keys};
+use crate::photo_preparation::{self, PrepareError};
+use crate::proof_folder::{self, DeliveryFolder};
+pub use crate::proof_folder::{UnplacedPhoto, UnplacedReason};
+use crate::proof_forum::{CustomerPost, CustomerPostId, ProofForum, ProofForumError};
+use crate::upload_ledger::{UploadLedger, UploadedPhoto};
+
+/// Discord's limit on attachments per message. Splitting by total size too
+/// is ticket 05.
+const MAX_PHOTOS_PER_MESSAGE: usize = 10;
+
+/// Names one Delivery: all deliveries to one Customer on one Delivery Date.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeliveryKey {
+    pub customer: String,
+    pub delivery_date: Date,
+}
+
+/// Why the engine stopped, as a message key with arguments for the window
+/// to translate, and the Delivery it was uploading if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineError {
+    notice: Notice,
+    delivery: Option<DeliveryKey>,
+}
+
+impl EngineError {
+    pub fn notice(&self) -> &Notice {
+        &self.notice
+    }
+
+    /// The Delivery an upload pass was uploading when it stopped; `None` for
+    /// a failure outside any one Delivery (settings, Proof Folder).
+    pub fn delivery(&self) -> Option<&DeliveryKey> {
+        self.delivery.as_ref()
+    }
+
+    /// Staff must fix this before uploads can work: the bot token, a
+    /// permission, the Proof Forum, the settings, the Proof Folder or the
+    /// upload ledger. Anything else (Discord unreachable, a photo still being
+    /// copied) may simply work on the next pass.
+    pub fn needs_staff(&self) -> bool {
+        [
+            keys::ERROR_UNAUTHORIZED,
+            keys::ERROR_MISSING_PERMISSION,
+            keys::ERROR_PROOF_FORUM_NOT_FOUND,
+            keys::ERROR_PROOF_FOLDER_UNREADABLE,
+            keys::ERROR_LEDGER,
+            keys::ERROR_SETTINGS_MISSING,
+            keys::ERROR_SETTINGS_INVALID,
+            keys::ERROR_TOKEN_MISSING,
+        ]
+        .contains(&self.notice.key)
+    }
+
+    fn io(key: &'static str, path: &Path, error: &io::Error) -> Self {
+        Notice::new(key)
+            .arg("path", path.display())
+            .arg("detail", error)
+            .into()
+    }
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.notice.fmt(f)
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<Notice> for EngineError {
+    fn from(notice: Notice) -> Self {
+        Self {
+            notice,
+            delivery: None,
+        }
+    }
+}
+
+impl From<ProofForumError> for EngineError {
+    fn from(error: ProofForumError) -> Self {
+        Self::from(match error {
+            ProofForumError::Unauthorized => Notice::new(keys::ERROR_UNAUTHORIZED),
+            ProofForumError::MissingPermission => Notice::new(keys::ERROR_MISSING_PERMISSION),
+            ProofForumError::NotFound => Notice::new(keys::ERROR_PROOF_FORUM_NOT_FOUND),
+            ProofForumError::Unavailable(detail) => {
+                Notice::new(keys::ERROR_DISCORD_UNAVAILABLE).arg("detail", detail)
+            }
+            ProofForumError::Unexpected(detail) => {
+                Notice::new(keys::ERROR_DISCORD_UNEXPECTED).arg("detail", detail)
+            }
+        })
+    }
+}
+
+/// What one upload pass did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadPassReport {
+    pub uploaded_photos: usize,
+    /// Deliveries that had at least one photo uploaded.
+    pub deliveries: usize,
+    /// One message key per photo that couldn't be prepared for upload (a HEIC
+    /// that fails to decode). Those photos stay Pending; the pass went on.
+    pub photo_errors: Vec<Notice>,
+}
+
+impl UploadPassReport {
+    /// The result line for the window.
+    pub fn notice(&self) -> Notice {
+        if !self.photo_errors.is_empty() {
+            Notice::new(keys::UPLOAD_RESULT_WITH_FAILURES)
+                .count("photos", self.uploaded_photos)
+                .count("deliveries", self.deliveries)
+                .count("failed", self.photo_errors.len())
+        } else if self.uploaded_photos == 0 {
+            Notice::new(keys::UPLOAD_RESULT_NOTHING_PENDING)
+        } else {
+            Notice::new(keys::UPLOAD_RESULT_UPLOADED)
+                .count("photos", self.uploaded_photos)
+                .count("deliveries", self.deliveries)
+        }
+    }
+}
+
+/// The current picture of the Proof Folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofFolderScan {
+    pub deliveries: Vec<DeliveryScan>,
+    pub unplaced_photos: Vec<UnplacedPhoto>,
+    pub customer_name_warnings: Vec<CustomerNameWarning>,
+    pub customer_name_warning_error: Option<EngineError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerNameWarning {
+    pub customer: String,
+    pub existing_title: String,
+}
+
+/// One Delivery: its Pending Photos and the photos already uploaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryScan {
+    pub customer: String,
+    pub delivery_date: Date,
+    pub pending_photos: Vec<PathBuf>,
+    pub uploaded_photos: Vec<PathBuf>,
+    /// Opens the Customer Post in Discord; `None` until a photo of this
+    /// Delivery has been uploaded.
+    pub customer_post_url: Option<String>,
+}
+
+pub struct UploadEngine {
+    proof_folder: PathBuf,
+    forum: Arc<dyn ProofForum>,
+    database_path: PathBuf,
+    clock: Arc<dyn Clock>,
+    /// Only one pass runs at a time.
+    pass: Mutex<()>,
+}
+
+/// A Proof Photo with its content hash, read for one pass.
+struct HashedPhoto {
+    path: PathBuf,
+    content_hash: String,
+}
+
+impl UploadEngine {
+    pub fn new(
+        proof_folder: impl Into<PathBuf>,
+        forum: Arc<dyn ProofForum>,
+        database_path: impl Into<PathBuf>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            proof_folder: proof_folder.into(),
+            forum,
+            database_path: database_path.into(),
+            clock,
+            pass: Mutex::new(()),
+        }
+    }
+
+    /// Current Deliveries and Unplaced Photos. Touches nothing in Discord.
+    pub fn scan(&self) -> Result<ProofFolderScan, EngineError> {
+        let ledger = self.open_ledger()?;
+        let mut deliveries = Vec::new();
+        let folder_scan = self.scan_folders()?;
+        let customer_names = folder_scan.customers.clone();
+        for folder in folder_scan.deliveries {
+            let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
+            for photo in hash_photos(&folder)? {
+                if ledger
+                    .is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash)
+                    .map_err(|e| self.ledger_error(&e))?
+                {
+                    uploaded_photos.push(photo.path);
+                } else {
+                    pending_photos.push(photo.path);
+                }
+            }
+            let customer_post_url = ledger
+                .customer_post(&folder.customer)
+                .map_err(|e| self.ledger_error(&e))?
+                .filter(|_| !uploaded_photos.is_empty())
+                .map(|post| self.forum.customer_post_url(&post));
+            deliveries.push(DeliveryScan {
+                customer: folder.customer,
+                delivery_date: folder.delivery_date,
+                pending_photos,
+                uploaded_photos,
+                customer_post_url,
+            });
+        }
+        let (customer_name_warnings, customer_name_warning_error) =
+            self.customer_name_warnings(&customer_names);
+        Ok(ProofFolderScan {
+            deliveries,
+            unplaced_photos: folder_scan.unplaced_photos,
+            customer_name_warnings,
+            customer_name_warning_error,
+        })
+    }
+
+    /// Uploads every Pending Photo: per Delivery, into the Customer Post
+    /// titled exactly with the Customer's name (found among active and
+    /// archived posts, or created), as messages labelled with the Indonesian
+    /// Delivery Date. HEIC/HEIF photos go up as upright JPEGs, converted on
+    /// the calling thread; the ledger keeps the original's content hash. Each
+    /// photo is recorded in the ledger only once Discord confirmed its
+    /// message. A photo that can't be converted is reported in
+    /// [`UploadPassReport::photo_errors`] and skipped; any other error stops
+    /// the pass, naming the Delivery it was uploading. The pass, its uploads
+    /// and its outcome are written to the log.
+    pub fn upload_pass(&self) -> Result<UploadPassReport, EngineError> {
+        let mut current = None;
+        let result = self.run_pass(&mut current).map_err(|error| EngineError {
+            delivery: current,
+            ..error
+        });
+        match &result {
+            Ok(report) => log::info!(
+                "upload pass finished: {} from {}",
+                plural(report.uploaded_photos, "photo"),
+                plural(report.deliveries, "delivery")
+            ),
+            Err(error) if error.needs_staff() => log::error!("upload pass stopped: {error}"),
+            Err(error) => log::warn!("upload pass stopped: {error}"),
+        }
+        result
+    }
+
+    /// The upload pass; keeps `current` on the Delivery being uploaded.
+    fn run_pass(&self, current: &mut Option<DeliveryKey>) -> Result<UploadPassReport, EngineError> {
+        let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        log::info!("upload pass started");
+        let mut ledger = self.open_ledger()?;
+        let mut posts: Option<Vec<CustomerPost>> = None;
+        let mut report = UploadPassReport {
+            uploaded_photos: 0,
+            deliveries: 0,
+            photo_errors: Vec::new(),
+        };
+        for folder in self.delivery_folders()? {
+            *current = Some(DeliveryKey {
+                customer: folder.customer.clone(),
+                delivery_date: folder.delivery_date,
+            });
+            let mut pending: Vec<HashedPhoto> = Vec::new();
+            for photo in hash_photos(&folder)? {
+                let already_pending = pending.iter().any(|p| p.content_hash == photo.content_hash);
+                if !already_pending
+                    && !ledger
+                        .is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash)
+                        .map_err(|e| self.ledger_error(&e))?
+                {
+                    pending.push(photo);
+                }
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            let label = indonesian_date::format(folder.delivery_date);
+            let mut post: Option<CustomerPostId> = None;
+            let mut uploaded_any = false;
+            for batch in pending.chunks(MAX_PHOTOS_PER_MESSAGE) {
+                let mut attachments = Vec::new();
+                let mut prepared = Vec::new();
+                for photo in batch {
+                    match photo_preparation::prepare(&photo.path) {
+                        Ok(attachment) => {
+                            attachments.push(attachment);
+                            prepared.push(photo);
+                        }
+                        Err(PrepareError::Unreadable(error)) => {
+                            return Err(EngineError::io(
+                                keys::ERROR_PHOTO_UNREADABLE,
+                                &photo.path,
+                                &error,
+                            ));
+                        }
+                        Err(PrepareError::Unconvertible(error)) => report.photo_errors.push(
+                            Notice::new(keys::ERROR_PHOTO_UNCONVERTIBLE)
+                                .arg("path", photo.path.display())
+                                .arg("detail", error),
+                        ),
+                    }
+                }
+                if attachments.is_empty() {
+                    continue;
+                }
+                let post = match &post {
+                    Some(post) => post.clone(),
+                    None => {
+                        let customer_post =
+                            self.customer_post(&folder.customer, &mut ledger, &mut posts)?;
+                        post = Some(customer_post.clone());
+                        customer_post
+                    }
+                };
+                let posted = self.forum.post_message(&post, &label, &attachments)?;
+                let uploaded: Vec<_> = prepared
+                    .iter()
+                    .zip(posted.attachment_ids)
+                    .map(|(photo, attachment_id)| UploadedPhoto {
+                        customer: folder.customer.clone(),
+                        delivery_date: folder.delivery_date,
+                        content_hash: photo.content_hash.clone(),
+                        message_id: posted.message_id.clone(),
+                        attachment_id,
+                        local_path: photo.path.clone(),
+                    })
+                    .collect();
+                ledger
+                    .record_uploaded(&uploaded)
+                    .map_err(|error| self.ledger_error(&error))?;
+                log::info!(
+                    "uploaded {} of {:?} {} as message {}",
+                    plural(uploaded.len(), "photo"),
+                    folder.customer,
+                    folder.delivery_date,
+                    posted.message_id.0
+                );
+                report.uploaded_photos += uploaded.len();
+                uploaded_any = true;
+            }
+            if uploaded_any {
+                report.deliveries += 1;
+            }
+        }
+        Ok(report)
+    }
+
+    /// The Customer Post for `customer`: remembered in the ledger, else found
+    /// by exact title among active and archived posts, else created.
+    fn customer_post(
+        &self,
+        customer: &str,
+        ledger: &mut UploadLedger,
+        posts: &mut Option<Vec<CustomerPost>>,
+    ) -> Result<CustomerPostId, EngineError> {
+        if let Some(post) = ledger
+            .customer_post(customer)
+            .map_err(|e| self.ledger_error(&e))?
+        {
+            return Ok(post);
+        }
+        if posts.is_none() {
+            *posts = Some(self.forum.list_customer_posts()?);
+        }
+        let listed = posts.get_or_insert_default();
+        // Two posts with one title: keep using the oldest (smallest snowflake).
+        let found = listed
+            .iter()
+            .filter(|p| p.title == customer)
+            .min_by_key(|p| (p.id.0.len(), p.id.0.clone()))
+            .cloned();
+        let post = match found {
+            Some(post) => post,
+            None => {
+                let created = self.forum.create_customer_post(customer, customer)?;
+                log::info!(
+                    "created Customer Post {:?} ({})",
+                    created.title,
+                    created.id.0
+                );
+                listed.push(created.clone());
+                created
+            }
+        };
+        ledger
+            .record_customer_post(customer, &post.id)
+            .map_err(|e| self.ledger_error(&e))?;
+        Ok(post.id)
+    }
+
+    fn delivery_folders(&self) -> Result<Vec<DeliveryFolder>, EngineError> {
+        Ok(self.scan_folders()?.deliveries)
+    }
+
+    fn scan_folders(&self) -> Result<proof_folder::FolderScan, EngineError> {
+        proof_folder::scan(&self.proof_folder, self.clock.today()).map_err(|e| {
+            EngineError::io(keys::ERROR_PROOF_FOLDER_UNREADABLE, &self.proof_folder, &e)
+        })
+    }
+
+    fn customer_name_warnings(
+        &self,
+        customers: &[String],
+    ) -> (Vec<CustomerNameWarning>, Option<EngineError>) {
+        let customers: Vec<_> = customers.iter().map(String::as_str).collect();
+        let posts = match self.forum.list_customer_posts() {
+            Ok(posts) => posts,
+            Err(error) => return (Vec::new(), Some(error.into())),
+        };
+        let mut warnings = Vec::new();
+        for customer in customers {
+            for post in &posts {
+                if customer != post.title
+                    && normalize_customer(customer) == normalize_customer(&post.title)
+                {
+                    warnings.push(CustomerNameWarning {
+                        customer: customer.to_owned(),
+                        existing_title: post.title.clone(),
+                    });
+                }
+            }
+        }
+        warnings.sort_by(|a, b| {
+            (&a.customer, &a.existing_title).cmp(&(&b.customer, &b.existing_title))
+        });
+        warnings.dedup();
+        (warnings, None)
+    }
+
+    fn open_ledger(&self) -> Result<UploadLedger, EngineError> {
+        UploadLedger::open(&self.database_path).map_err(|e| self.ledger_error(&e))
+    }
+
+    fn ledger_error(&self, error: &io::Error) -> EngineError {
+        EngineError::io(keys::ERROR_LEDGER, &self.database_path, error)
+    }
+}
+
+fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError> {
+    folder
+        .photos
+        .iter()
+        .map(|path| {
+            let bytes = fs::read(path)
+                .map_err(|e| EngineError::io(keys::ERROR_PHOTO_UNREADABLE, path, &e))?;
+            Ok(HashedPhoto {
+                path: path.clone(),
+                content_hash: format!("{:x}", Sha256::digest(&bytes)),
+            })
+        })
+        .collect()
+}
+
+fn normalize_customer(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// "1 photo", "3 photos", "1 delivery", "2 deliveries": English, for the log.
+fn plural(count: usize, noun: &str) -> String {
+    match (count, noun.strip_suffix('y')) {
+        (1, _) => format!("1 {noun}"),
+        (_, Some(stem)) => format!("{count} {stem}ies"),
+        _ => format!("{count} {noun}s"),
+    }
+}

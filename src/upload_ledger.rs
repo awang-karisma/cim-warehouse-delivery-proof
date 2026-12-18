@@ -1,0 +1,176 @@
+//! The upload ledger: what has been uploaded, kept in the app's SQLite
+//! database in the app's data folder (never in the Proof Folder; see
+//! `database`). A photo is Pending when its (Customer, Delivery Date, content
+//! hash) has no entry, which covers restarts, renames and duplicate copies.
+//! The engine records a photo only after Discord confirmed its message, so a
+//! crash can at worst re-upload.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use jiff::civil::Date;
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::database;
+use crate::proof_forum::{AttachmentId, CustomerPostId, MessageId};
+
+/// One uploaded Proof Photo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadedPhoto {
+    pub customer: String,
+    pub delivery_date: Date,
+    pub content_hash: String,
+    pub message_id: MessageId,
+    pub attachment_id: AttachmentId,
+    pub local_path: PathBuf,
+}
+
+pub struct UploadLedger {
+    connection: Connection,
+}
+
+fn io_error(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+    io::Error::other(error)
+}
+
+impl UploadLedger {
+    /// Opens the database at `path`, creating and migrating it as needed.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let connection = database::open(path).map_err(io_error)?;
+        Ok(Self { connection })
+    }
+
+    pub fn customer_post(&self, customer: &str) -> io::Result<Option<CustomerPostId>> {
+        self.connection
+            .query_row(
+                "SELECT post_id FROM customer_posts WHERE customer = ?1",
+                [customer],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|post| post.map(CustomerPostId))
+            .map_err(io_error)
+    }
+
+    /// Remembers the Customer Post of `customer`.
+    pub fn record_customer_post(
+        &mut self,
+        customer: &str,
+        post: &CustomerPostId,
+    ) -> io::Result<()> {
+        self.connection
+            .execute(
+                "INSERT INTO customer_posts (customer, post_id) VALUES (?1, ?2)
+                 ON CONFLICT (customer) DO UPDATE SET post_id = excluded.post_id",
+                (customer, &post.0),
+            )
+            .map(drop)
+            .map_err(io_error)
+    }
+
+    pub fn is_uploaded(
+        &self,
+        customer: &str,
+        delivery_date: Date,
+        content_hash: &str,
+    ) -> io::Result<bool> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM uploaded_photos
+                 WHERE customer = ?1 AND delivery_date = ?2 AND content_hash = ?3)",
+                (customer, delivery_date.to_string(), content_hash),
+                |row| row.get(0),
+            )
+            .map_err(io_error)
+    }
+
+    /// Records photos Discord has confirmed, all or none.
+    pub fn record_uploaded(&mut self, photos: &[UploadedPhoto]) -> io::Result<()> {
+        let transaction = self.connection.transaction().map_err(io_error)?;
+        {
+            let mut insert = transaction
+                .prepare(
+                    "INSERT INTO uploaded_photos
+                     (customer, delivery_date, content_hash, message_id, attachment_id, local_path)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(io_error)?;
+            for p in photos {
+                insert
+                    .execute((
+                        &p.customer,
+                        p.delivery_date.to_string(),
+                        &p.content_hash,
+                        &p.message_id.0,
+                        &p.attachment_id.0,
+                        p.local_path.to_string_lossy(),
+                    ))
+                    .map_err(io_error)?;
+            }
+        }
+        transaction.commit().map_err(io_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+    use std::fs;
+
+    fn photo(hash: &str) -> UploadedPhoto {
+        UploadedPhoto {
+            customer: "Puskesmas Ubung".into(),
+            delivery_date: date(2026, 12, 17),
+            content_hash: hash.into(),
+            message_id: MessageId("11".into()),
+            attachment_id: AttachmentId("12".into()),
+            local_path: "Puskesmas Ubung/2026-12-17/a.jpg".into(),
+        }
+    }
+
+    #[test]
+    fn survives_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/ledger.sqlite3");
+        let mut ledger = UploadLedger::open(&path).unwrap();
+        ledger
+            .record_customer_post("Puskesmas Ubung", &CustomerPostId("10".into()))
+            .unwrap();
+        ledger.record_uploaded(&[photo("abc")]).unwrap();
+
+        let reopened = UploadLedger::open(&path).unwrap();
+        assert_eq!(
+            reopened.customer_post("Puskesmas Ubung").unwrap(),
+            Some(CustomerPostId("10".into()))
+        );
+        assert!(
+            reopened
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abc")
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 18), "abc")
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .is_uploaded("RS Sanglah", date(2026, 12, 17), "abc")
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abd")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_corrupt_ledger_is_an_error_not_an_empty_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite3");
+        fs::write(&path, b"{ not a database").unwrap();
+        assert!(UploadLedger::open(&path).is_err());
+    }
+}

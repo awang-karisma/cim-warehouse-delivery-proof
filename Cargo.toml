@@ -1,0 +1,41 @@
+[package]
+name = "warehouse-delivery-proof"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+dirs = "7.0.0"
+fluent-bundle = "0.16.0"
+gpui-kit = "=1.0.0"            # re-exports GPUI 0.3.0; never list gpui itself
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+jiff = "1.1"
+keyring = "=4.2.0"
+log = "0.4"
+# Pinned exactly (see .scratch/delivery-proof/prototype-tray-heic-findings.md). Native
+# libheif comes from the system package on Linux and from vcpkg DLLs on Windows. `v1_17`
+# instead of the default `latest` (1.23) so Ubuntu's older libheif-dev links too.
+libheif-rs = { version = "=3.0.0", default-features = false, features = ["image", "v1_17"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sys-locale = "0.3.2"
+toml = "1.2.3"
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
+unic-langid = "0.9.6"
+ureq = "3.6"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[dev-dependencies]
+fluent-syntax = "0.12.0"
+tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[features]
+# Debug builds only: drive the real window from a script or socket
+# (`GPUI_KIT_DRIVER=socket:<path>`), see gpui_kit::driver.
+driver = ["gpui-kit/driver"]

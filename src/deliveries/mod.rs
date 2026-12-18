@@ -1,0 +1,489 @@
+//! The Deliveries table and the Delivery detail view of the main window.
+//!
+//! This module holds the plain part, with no GPUI: the table's rows built from
+//! the engine's scan, and the sorting and filtering staff apply to them.
+//! [`table_view`] renders them with GPUI Kit's DataTable and [`detail_view`]
+//! shows one Delivery.
+
+pub mod detail_view;
+pub mod table_view;
+
+use std::cmp::Ordering;
+
+use jiff::civil::Date;
+use warehouse_delivery_proof::notice::Notice;
+use warehouse_delivery_proof::upload_engine::{DeliveryKey, EngineError, ProofFolderScan};
+
+/// Where a Delivery stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryStatus {
+    /// Every photo is in Discord.
+    Uploaded,
+    /// Some photos still wait to be uploaded.
+    Pending,
+    /// The last upload pass stopped at this Delivery; its photos are still Pending.
+    Error,
+    /// The Delivery Folder holds no Proof Photos.
+    Empty,
+}
+
+impl DeliveryStatus {
+    /// Catalog key of the status text.
+    pub fn key(self) -> &'static str {
+        match self {
+            DeliveryStatus::Uploaded => "deliveries-status-uploaded",
+            DeliveryStatus::Pending => "deliveries-status-pending",
+            DeliveryStatus::Error => "deliveries-status-error",
+            DeliveryStatus::Empty => "deliveries-status-empty",
+        }
+    }
+}
+
+/// One row of the Deliveries table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryRow {
+    pub key: DeliveryKey,
+    /// Proof Photos in the Delivery Folder, Pending or uploaded.
+    pub photo_count: usize,
+    pub pending_count: usize,
+    pub status: DeliveryStatus,
+    /// Opens the Customer Post in Discord; `None` for a Delivery never uploaded.
+    pub customer_post_url: Option<String>,
+    /// Why the last upload pass stopped at this Delivery.
+    pub error: Option<Notice>,
+}
+
+/// The rows for every Delivery in `scan`, in scan order. `failure` is the
+/// error the last upload pass stopped with, if it did.
+pub fn rows(scan: &ProofFolderScan, failure: Option<&EngineError>) -> Vec<DeliveryRow> {
+    scan.deliveries
+        .iter()
+        .map(|delivery| {
+            let key = DeliveryKey {
+                customer: delivery.customer.clone(),
+                delivery_date: delivery.delivery_date,
+            };
+            let pending_count = delivery.pending_photos.len();
+            let photo_count = pending_count + delivery.uploaded_photos.len();
+            let error = failure
+                .filter(|f| pending_count > 0 && f.delivery() == Some(&key))
+                .map(|f| f.notice().clone());
+            let status = if error.is_some() {
+                DeliveryStatus::Error
+            } else if pending_count > 0 {
+                DeliveryStatus::Pending
+            } else if photo_count > 0 {
+                DeliveryStatus::Uploaded
+            } else {
+                DeliveryStatus::Empty
+            };
+            DeliveryRow {
+                key,
+                photo_count,
+                pending_count,
+                status,
+                customer_post_url: delivery.customer_post_url.clone(),
+                error,
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortColumn {
+    Customer,
+    DeliveryDate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortOrder {
+    Ascending,
+    Descending,
+}
+
+/// What staff asked the table to show: a sort, and filters on Customer name
+/// and Delivery Date.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Query {
+    /// `None` keeps the scan order: by Customer, then Delivery Date.
+    pub sort: Option<(SortColumn, SortOrder)>,
+    /// Shows only Customers whose name contains this, ignoring case and
+    /// surrounding spaces. Empty shows every Customer.
+    pub customer: String,
+    /// Earliest Delivery Date shown, inclusive.
+    pub from: Option<Date>,
+    /// Latest Delivery Date shown, inclusive.
+    pub to: Option<Date>,
+}
+
+impl Default for Query {
+    /// Newest Deliveries first, nothing filtered.
+    fn default() -> Self {
+        Self {
+            sort: Some((SortColumn::DeliveryDate, SortOrder::Descending)),
+            customer: String::new(),
+            from: None,
+            to: None,
+        }
+    }
+}
+
+/// Indices into `rows` of the rows `query` shows, in display order.
+pub fn visible(rows: &[DeliveryRow], query: &Query) -> Vec<usize> {
+    let needle = query.customer.trim().to_lowercase();
+    let (from, to) = match (query.from, query.to) {
+        (Some(from), Some(to)) if from > to => (Some(to), Some(from)),
+        range => range,
+    };
+    let mut shown: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            let date = row.key.delivery_date;
+            row.key.customer.to_lowercase().contains(&needle)
+                && from.is_none_or(|from| date >= from)
+                && to.is_none_or(|to| date <= to)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if let Some((column, order)) = query.sort {
+        shown.sort_by(|&a, &b| {
+            let (a, b) = (&rows[a].key, &rows[b].key);
+            let ordering = match column {
+                SortColumn::Customer => {
+                    compare_customers(a, b).then(a.delivery_date.cmp(&b.delivery_date))
+                }
+                SortColumn::DeliveryDate => a
+                    .delivery_date
+                    .cmp(&b.delivery_date)
+                    .then_with(|| compare_customers(a, b)),
+            };
+            match order {
+                SortOrder::Ascending => ordering,
+                SortOrder::Descending => ordering.reverse(),
+            }
+        });
+    }
+    shown
+}
+
+/// Alphabetical, ignoring case; names differing only in case keep a fixed order.
+fn compare_customers(a: &DeliveryKey, b: &DeliveryKey) -> Ordering {
+    a.customer
+        .to_lowercase()
+        .cmp(&b.customer.to_lowercase())
+        .then_with(|| a.customer.cmp(&b.customer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+    use warehouse_delivery_proof::notice::keys;
+    use warehouse_delivery_proof::upload_engine::DeliveryScan;
+
+    fn delivery(customer: &str, day: i8, pending: usize, uploaded: usize) -> DeliveryScan {
+        DeliveryScan {
+            customer: customer.into(),
+            delivery_date: date(2026, 12, day),
+            pending_photos: (0..pending).map(|i| format!("p{i}.jpg").into()).collect(),
+            uploaded_photos: (0..uploaded).map(|i| format!("u{i}.jpg").into()).collect(),
+            customer_post_url: (uploaded > 0).then(|| format!("https://discord.test/{customer}")),
+        }
+    }
+
+    fn scan(deliveries: Vec<DeliveryScan>) -> ProofFolderScan {
+        ProofFolderScan {
+            deliveries,
+            unplaced_photos: Vec::new(),
+            customer_name_warnings: Vec::new(),
+            customer_name_warning_error: None,
+        }
+    }
+
+    /// `rows` built from (customer, day) pairs, all uploaded.
+    fn table(deliveries: &[(&str, i8)]) -> Vec<DeliveryRow> {
+        rows(
+            &scan(
+                deliveries
+                    .iter()
+                    .map(|&(customer, day)| delivery(customer, day, 0, 1))
+                    .collect(),
+            ),
+            None,
+        )
+    }
+
+    fn shown(rows: &[DeliveryRow], query: &Query) -> Vec<(String, i8)> {
+        visible(rows, query)
+            .into_iter()
+            .map(|i| {
+                (
+                    rows[i].key.customer.clone(),
+                    rows[i].key.delivery_date.day(),
+                )
+            })
+            .collect()
+    }
+
+    fn pairs(list: &[(&str, i8)]) -> Vec<(String, i8)> {
+        list.iter().map(|&(c, d)| (c.to_owned(), d)).collect()
+    }
+
+    fn failure_at(customer: &str, day: i8) -> EngineError {
+        // The only way to get an EngineError naming a Delivery is a failed pass,
+        // so build one through the engine with the fake.
+        use std::sync::Arc;
+        use warehouse_delivery_proof::clock::FixedClock;
+        use warehouse_delivery_proof::proof_forum::ProofForumError;
+        use warehouse_delivery_proof::proof_forum::fake::FakeProofForum;
+        use warehouse_delivery_proof::upload_engine::UploadEngine;
+
+        let proof_folder = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let folder = proof_folder
+            .path()
+            .join(customer)
+            .join(date(2026, 12, day).to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"photo").unwrap();
+        let forum = Arc::new(FakeProofForum::new());
+        forum.fail_next_call(ProofForumError::Unavailable("offline".into()));
+        UploadEngine::new(
+            proof_folder.path(),
+            forum,
+            data.path().join("ledger.json"),
+            Arc::new(FixedClock(date(2026, 12, 31))),
+        )
+        .upload_pass()
+        .unwrap_err()
+    }
+
+    #[test]
+    fn every_status_has_text_in_both_languages() {
+        use crate::i18n::{Language, Translator};
+        for language in Language::ALL {
+            let t = Translator::new(language);
+            for status in [
+                DeliveryStatus::Uploaded,
+                DeliveryStatus::Pending,
+                DeliveryStatus::Error,
+                DeliveryStatus::Empty,
+            ] {
+                assert_ne!(t.t(status.key()), status.key(), "{}", language.code());
+            }
+        }
+    }
+
+    #[test]
+    fn rows_count_photos_and_derive_the_status() {
+        let rows = rows(
+            &scan(vec![
+                delivery("Apotek Sehat", 1, 0, 3),
+                delivery("Apotek Sehat", 2, 2, 1),
+                delivery("Klinik Pratama", 3, 4, 0),
+                delivery("RS Sanglah", 4, 0, 0),
+            ]),
+            None,
+        );
+        let summary: Vec<_> = rows
+            .iter()
+            .map(|r| (r.photo_count, r.pending_count, r.status))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (3, 0, DeliveryStatus::Uploaded),
+                (3, 2, DeliveryStatus::Pending),
+                (4, 4, DeliveryStatus::Pending),
+                (0, 0, DeliveryStatus::Empty),
+            ]
+        );
+        assert_eq!(
+            rows[0].customer_post_url.as_deref(),
+            Some("https://discord.test/Apotek Sehat")
+        );
+        assert_eq!(rows[2].customer_post_url, None, "never uploaded: no link");
+    }
+
+    #[test]
+    fn the_delivery_a_failed_pass_stopped_at_shows_the_error() {
+        let failure = failure_at("Klinik Pratama", 3);
+        let rows = rows(
+            &scan(vec![
+                delivery("Apotek Sehat", 3, 1, 0),
+                delivery("Klinik Pratama", 3, 1, 0),
+                delivery("Klinik Pratama", 4, 1, 0),
+            ]),
+            Some(&failure),
+        );
+        let statuses: Vec<_> = rows.iter().map(|r| r.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                DeliveryStatus::Pending,
+                DeliveryStatus::Error,
+                DeliveryStatus::Pending
+            ]
+        );
+        assert_eq!(
+            rows[1].error.as_ref().map(|n| n.key),
+            Some(keys::ERROR_DISCORD_UNAVAILABLE)
+        );
+        assert_eq!(rows[0].error, None);
+    }
+
+    #[test]
+    fn an_error_clears_once_the_delivery_has_nothing_pending() {
+        let failure = failure_at("Klinik Pratama", 3);
+        let rows = rows(
+            &scan(vec![delivery("Klinik Pratama", 3, 0, 2)]),
+            Some(&failure),
+        );
+        assert_eq!(rows[0].status, DeliveryStatus::Uploaded);
+        assert_eq!(rows[0].error, None);
+    }
+
+    #[test]
+    fn default_order_is_newest_first() {
+        let rows = table(&[("Apotek Sehat", 1), ("Apotek Sehat", 9), ("RS Sanglah", 5)]);
+        assert_eq!(
+            shown(&rows, &Query::default()),
+            pairs(&[("Apotek Sehat", 9), ("RS Sanglah", 5), ("Apotek Sehat", 1)])
+        );
+    }
+
+    #[test]
+    fn sorts_by_customer_ignoring_case_then_by_date() {
+        let rows = table(&[
+            ("RS Sanglah", 5),
+            ("apotek Kimia", 2),
+            ("Apotek Sehat", 9),
+            ("Apotek Sehat", 1),
+        ]);
+        let ascending = Query {
+            sort: Some((SortColumn::Customer, SortOrder::Ascending)),
+            ..Query::default()
+        };
+        assert_eq!(
+            shown(&rows, &ascending),
+            pairs(&[
+                ("apotek Kimia", 2),
+                ("Apotek Sehat", 1),
+                ("Apotek Sehat", 9),
+                ("RS Sanglah", 5),
+            ])
+        );
+        let descending = Query {
+            sort: Some((SortColumn::Customer, SortOrder::Descending)),
+            ..Query::default()
+        };
+        assert_eq!(
+            shown(&rows, &descending),
+            pairs(&[
+                ("RS Sanglah", 5),
+                ("Apotek Sehat", 9),
+                ("Apotek Sehat", 1),
+                ("apotek Kimia", 2),
+            ])
+        );
+    }
+
+    #[test]
+    fn sorts_by_delivery_date_then_by_customer() {
+        let rows = table(&[("RS Sanglah", 5), ("Apotek Sehat", 5), ("Klinik", 1)]);
+        let ascending = Query {
+            sort: Some((SortColumn::DeliveryDate, SortOrder::Ascending)),
+            ..Query::default()
+        };
+        assert_eq!(
+            shown(&rows, &ascending),
+            pairs(&[("Klinik", 1), ("Apotek Sehat", 5), ("RS Sanglah", 5)])
+        );
+    }
+
+    #[test]
+    fn no_sort_keeps_the_scan_order() {
+        let rows = table(&[("B", 2), ("A", 1), ("C", 3)]);
+        let unsorted = Query {
+            sort: None,
+            ..Query::default()
+        };
+        assert_eq!(
+            shown(&rows, &unsorted),
+            pairs(&[("B", 2), ("A", 1), ("C", 3)])
+        );
+    }
+
+    #[test]
+    fn filters_by_part_of_the_customer_name_ignoring_case() {
+        let rows = table(&[
+            ("Puskesmas Ubung", 1),
+            ("Puskesmas Kuta", 2),
+            ("RS Sanglah", 3),
+        ]);
+        let query = |text: &str| Query {
+            customer: text.into(),
+            sort: None,
+            ..Query::default()
+        };
+        assert_eq!(
+            shown(&rows, &query("  puskesmas ")),
+            pairs(&[("Puskesmas Ubung", 1), ("Puskesmas Kuta", 2)])
+        );
+        assert_eq!(
+            shown(&rows, &query("UBUNG")),
+            pairs(&[("Puskesmas Ubung", 1)])
+        );
+        assert_eq!(shown(&rows, &query("")).len(), 3);
+        assert!(shown(&rows, &query("Apotek")).is_empty());
+    }
+
+    #[test]
+    fn filters_by_an_inclusive_date_range() {
+        let rows = table(&[("A", 1), ("A", 5), ("A", 10), ("A", 20)]);
+        let range = |from: Option<i8>, to: Option<i8>| Query {
+            from: from.map(|d| date(2026, 12, d)),
+            to: to.map(|d| date(2026, 12, d)),
+            sort: None,
+            ..Query::default()
+        };
+        assert_eq!(
+            shown(&rows, &range(Some(5), Some(10))),
+            pairs(&[("A", 5), ("A", 10)])
+        );
+        assert_eq!(
+            shown(&rows, &range(Some(10), None)),
+            pairs(&[("A", 10), ("A", 20)])
+        );
+        assert_eq!(
+            shown(&rows, &range(None, Some(5))),
+            pairs(&[("A", 1), ("A", 5)])
+        );
+        assert_eq!(
+            shown(&rows, &range(Some(10), Some(5))),
+            pairs(&[("A", 5), ("A", 10)]),
+            "a reversed range is read the right way round"
+        );
+    }
+
+    #[test]
+    fn customer_and_date_filters_combine_with_a_sort() {
+        let rows = table(&[
+            ("Puskesmas Ubung", 1),
+            ("Puskesmas Ubung", 8),
+            ("Puskesmas Kuta", 7),
+            ("RS Sanglah", 7),
+        ]);
+        let query = Query {
+            sort: Some((SortColumn::DeliveryDate, SortOrder::Descending)),
+            customer: "puskesmas".into(),
+            from: Some(date(2026, 12, 5)),
+            to: None,
+        };
+        assert_eq!(
+            shown(&rows, &query),
+            pairs(&[("Puskesmas Ubung", 8), ("Puskesmas Kuta", 7)])
+        );
+    }
+}

@@ -1,0 +1,177 @@
+## English catalog.
+## Every key here must also exist in id.ftl; `cargo test` checks it.
+
+## Language names, each written in its own language.
+language-indonesian = Bahasa Indonesia
+language-english = English
+
+## Tray menu
+tray-show = Show window
+tray-quit = Quit
+# Tooltip while uploads are stopped by a problem staff must fix.
+tray-tooltip-problem = { $app }: uploads stopped. { $problem }
+
+## Main window
+window-close-hint = Closing this window doesn't stop { $app }; it keeps running in the tray. Choose "{ tray-quit }" in the tray menu to exit.
+language-heading = Language
+
+## About
+about-heading = About
+about-version = Version
+about-commit = Commit
+about-build-date = Built
+about-build-date-unknown = Not recorded (local build)
+
+## Errors
+error-preferences-save = The language choice could not be saved: { $detail }
+
+## Upload (the core's messages; keys listed in notice::keys::ALL)
+upload-heading = Upload
+upload-now-button = Upload now
+upload-now-running = Uploading…
+# Shown at the top of the window until a pass succeeds again.
+upload-stopped = Uploads have stopped until this is fixed: { $problem }
+upload-result-nothing-pending = Nothing to upload: every photo is already in Discord.
+upload-result-uploaded = Uploaded { $photos ->
+    [one] 1 photo
+   *[other] { $photos } photos
+} from { $deliveries ->
+    [one] 1 delivery
+   *[other] { $deliveries } deliveries
+}.
+upload-result-with-failures = Uploaded { $photos ->
+    [one] 1 photo
+   *[other] { $photos } photos
+} from { $deliveries ->
+    [one] 1 delivery
+   *[other] { $deliveries } deliveries
+}; { $failed ->
+    [one] 1 photo
+   *[other] { $failed } photos
+} couldn't be uploaded (see below).
+upload-error-unauthorized = Discord rejected the bot token. Check the token and try again.
+upload-error-missing-permission = The bot lacks a permission it needs in the proof forum (view, create posts, send messages, attach files).
+upload-error-proof-forum-not-found = The proof forum or one of its customer posts no longer exists in Discord.
+upload-error-discord-unavailable = Discord can't be reached right now ({ $detail }). Try again later.
+upload-error-discord-unexpected = Discord gave an unexpected answer: { $detail }
+upload-error-proof-folder-unreadable = The proof folder { $path } can't be read: { $detail }
+upload-error-photo-unreadable = The photo { $path } can't be read: { $detail }
+upload-error-photo-unconvertible = The HEIC photo { $path } can't be converted to JPEG, so it wasn't uploaded: { $detail }
+upload-error-ledger = The upload record { $path } can't be read or saved: { $detail }
+upload-error-settings-missing = The settings file { $path } is missing.
+upload-error-settings-invalid = The settings file { $path } is invalid: { $detail }
+upload-error-token-missing = The bot token isn't set (environment variable { $variable }).
+
+## Deliveries table
+deliveries-heading = Deliveries
+deliveries-column-customer = Customer
+deliveries-column-delivery-date = Delivery date
+deliveries-column-photos = Photos
+deliveries-column-pending = Pending
+deliveries-column-status = Status
+deliveries-column-discord = Discord
+deliveries-status-uploaded = All uploaded
+deliveries-status-pending = Pending
+deliveries-status-error = Error
+deliveries-status-empty = No photos
+deliveries-open-in-discord = Open
+deliveries-not-uploaded = Not in Discord yet
+deliveries-filter-customer = Filter by customer
+deliveries-filter-dates = Delivery dates
+deliveries-scan-button = Scan again
+deliveries-scanning = Scanning the proof folder…
+deliveries-empty = No deliveries in the proof folder yet.
+deliveries-none-match = No delivery matches the filter.
+deliveries-shown = Showing { $shown } of { $total ->
+    [one] 1 delivery
+   *[other] { $total } deliveries
+}.
+
+## Unplaced photos and customer name warnings
+unplaced-heading = Unplaced photos
+unplaced-empty = No unplaced photos found.
+unplaced-reason-root = This photo is directly in the proof folder; move it into a customer and delivery date folder.
+unplaced-reason-customer-folder = This photo is directly in a customer folder; move it into a delivery date folder.
+unplaced-reason-invalid-date-format = The delivery folder name must use YYYY-MM-DD.
+unplaced-reason-impossible-date = The delivery folder has an impossible date.
+unplaced-reason-future-date = The delivery folder date is in the future.
+unplaced-reason-too-deep = This photo is nested below the delivery folder.
+unplaced-reason-customer-name-too-long = The customer folder name is too long for a Discord post title.
+customer-name-warning = Customer folder “{ $customer }” resembles the existing Discord post “{ $existing }” in case or spacing. They will not be merged.
+customer-warning-lookup-error = Customer name warnings could not be checked: { $problem }
+
+## Delivery detail
+delivery-detail-back = Back to deliveries
+delivery-detail-customer = Customer
+delivery-detail-delivery-date = Delivery date
+delivery-detail-photos = Photos
+delivery-detail-pending = Pending
+delivery-detail-status = Status
+delivery-detail-error = Last upload error
+delivery-detail-open-in-discord = Open the customer post in Discord
+delivery-detail-gone = This delivery is no longer in the proof folder.
+
+## Dates, e.g. "17 December 2026"
+date-long = { $day } { $month } { $year }
+month-january = January
+month-february = February
+month-march = March
+month-april = April
+month-may = May
+month-june = June
+month-july = July
+month-august = August
+month-september = September
+month-october = October
+month-november = November
+month-december = December
+
+## First-run setup
+setup-heading = Set up Bukti Kirim
+setup-current-step = Setup
+setup-step-language = Language
+setup-step-folder = Proof Folder
+setup-step-token = Bot token
+setup-step-invite = Invite bot
+setup-step-discord = Discord destination
+setup-step-start = Start with computer
+setup-language-help = Choose the language for the app.
+setup-folder-picker = Choose the Proof Folder
+setup-no-folder = No Proof Folder selected
+setup-choose-folder = Choose Proof Folder
+setup-token-help = Paste the token for the Discord bot used by this app.
+setup-token-required = Enter a bot token first.
+setup-token-valid = The bot token is valid.
+setup-token-invalid = Discord rejected this bot token.
+setup-check-token = Check token
+setup-invite-help = Invite the bot to your company server, then check again.
+setup-private-bot-help = If Public Bot is off, only the bot owner can invite it. Ask the owner to open this link or enable Public Bot in the Discord Developer Portal.
+setup-invite-again = Invite bot again
+setup-invite-another = Invite to another server
+setup-open-invite = Open Discord invite
+setup-check-again = Check again
+setup-servers-loaded = Discord servers loaded.
+setup-discord-error = Discord could not be reached. Try again.
+setup-server-help = Choose the server, category and Proof Forum for the archive.
+setup-start-help = The app can start in the tray when the computer starts.
+setup-folder-required = Choose a Proof Folder.
+setup-fields-required = Complete the required setup fields.
+setup-save-error = Setup could not be saved. Check the folder and credential store.
+setup-saved = Setup saved.
+setup-back = Back
+setup-next = Next
+setup-save = Save and open Bukti Kirim
+setup-bot-application = Bot application
+setup-categories-found = Categories found
+setup-forums-found = Proof Forums found
+setup-permissions-ok = The bot has the required permissions.
+setup-permissions-missing = The bot is missing permissions for this Proof Forum.
+setup-server-label = Server
+setup-category-label = Category
+setup-forum-label = Proof Forum
+setup-start-enabled = Start with computer: On
+setup-start-disabled = Start with computer: Off
+settings-heading = Settings
+settings-start-enabled = Start with computer: On
+settings-start-disabled = Start with computer: Off
+settings-edit = Edit setup
