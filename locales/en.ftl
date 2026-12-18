@@ -87,6 +87,19 @@ deliveries-shown = Showing { $shown } of { $total ->
    *[other] { $total } deliveries
 }.
 
+## Unplaced photos and customer name warnings
+unplaced-heading = Unplaced photos
+unplaced-empty = No unplaced photos found.
+unplaced-reason-root = This photo is directly in the proof folder; move it into a customer and delivery date folder.
+unplaced-reason-customer-folder = This photo is directly in a customer folder; move it into a delivery date folder.
+unplaced-reason-invalid-date-format = The delivery folder name must use YYYY-MM-DD.
+unplaced-reason-impossible-date = The delivery folder has an impossible date.
+unplaced-reason-future-date = The delivery folder date is in the future.
+unplaced-reason-too-deep = This photo is nested below the delivery folder.
+unplaced-reason-customer-name-too-long = The customer folder name is too long for a Discord post title.
+customer-name-warning = Customer folder “{ $customer }” resembles the existing Discord post “{ $existing }” in case or spacing. They will not be merged.
+customer-warning-lookup-error = Customer name warnings could not be checked: { $problem }
+
 ## Delivery detail
 delivery-detail-back = Back to deliveries
 delivery-detail-customer = Customer

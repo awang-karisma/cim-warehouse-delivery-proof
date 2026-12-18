@@ -1,6 +1,4 @@
-//! Proof Folder scanner: from a directory tree to its valid Delivery Folders
-//! and their Proof Photos. Anything else is not uploaded; reporting it as
-//! Unplaced, with a reason, is ticket 04.
+//! Proof Folder scanner: valid Delivery Folders and Unplaced Photos.
 
 use std::fs;
 use std::io;
@@ -21,31 +19,106 @@ pub struct DeliveryFolder {
     pub photos: Vec<PathBuf>,
 }
 
-/// Every valid Delivery Folder under `proof_folder`, sorted by Customer then
-/// Delivery Date. A Delivery Folder is exactly two levels deep, named with a
-/// real calendar date that is not after `today`.
-pub fn scan(proof_folder: &Path, today: Date) -> io::Result<Vec<DeliveryFolder>> {
-    let mut deliveries = Vec::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnplacedReason {
+    Root,
+    CustomerFolder,
+    InvalidDateFormat,
+    ImpossibleDate,
+    FutureDate,
+    TooDeep,
+    CustomerNameTooLong,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnplacedPhoto {
+    pub path: PathBuf,
+    pub reason: UnplacedReason,
+}
+
+pub struct FolderScan {
+    pub deliveries: Vec<DeliveryFolder>,
+    pub customers: Vec<String>,
+    pub unplaced_photos: Vec<UnplacedPhoto>,
+}
+
+/// Scans valid Delivery Folders and reports all other visible photos.
+pub fn scan(proof_folder: &Path, today: Date) -> io::Result<FolderScan> {
+    let mut result = FolderScan {
+        deliveries: Vec::new(),
+        unplaced_photos: Vec::new(),
+        customers: Vec::new(),
+    };
     for (customer, customer_path) in visible_entries(proof_folder)? {
-        if !customer_path.is_dir()
-            || customer.trim().is_empty()
-            || customer.chars().count() > MAX_CUSTOMER_NAME_CHARS
-        {
+        if customer_path.is_file() {
+            if is_photo(&customer) {
+                result.unplaced_photos.push(UnplacedPhoto {
+                    path: customer_path,
+                    reason: UnplacedReason::Root,
+                });
+            }
+            continue;
+        }
+        if !customer_path.is_dir() {
+            continue;
+        }
+        result.customers.push(customer.clone());
+        if customer.chars().count() > MAX_CUSTOMER_NAME_CHARS {
+            collect_unplaced(
+                &customer_path,
+                UnplacedReason::CustomerNameTooLong,
+                &mut result.unplaced_photos,
+            )?;
+            continue;
+        }
+        if customer.trim().is_empty() {
+            collect_unplaced(
+                &customer_path,
+                UnplacedReason::CustomerFolder,
+                &mut result.unplaced_photos,
+            )?;
             continue;
         }
         for (name, path) in visible_entries(&customer_path)? {
-            let Some(delivery_date) = delivery_date(&name).filter(|d| *d <= today) else {
+            if path.is_file() {
+                if is_photo(&name) {
+                    result.unplaced_photos.push(UnplacedPhoto {
+                        path,
+                        reason: UnplacedReason::CustomerFolder,
+                    });
+                }
                 continue;
-            };
+            }
             if !path.is_dir() {
                 continue;
             }
-            let photos = visible_entries(&path)?
-                .into_iter()
-                .filter(|(name, path)| is_photo(name) && path.is_file())
-                .map(|(_, path)| path)
-                .collect();
-            deliveries.push(DeliveryFolder {
+            let reason = if !date_shape_ok(&name) {
+                Some(UnplacedReason::InvalidDateFormat)
+            } else if delivery_date(&name).is_none() {
+                Some(UnplacedReason::ImpossibleDate)
+            } else if delivery_date(&name).is_some_and(|date| date > today) {
+                Some(UnplacedReason::FutureDate)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                collect_unplaced(&path, reason, &mut result.unplaced_photos)?;
+                continue;
+            }
+            let delivery_date = delivery_date(&name).unwrap();
+            let mut photos = Vec::new();
+            for (photo_name, photo_path) in visible_entries(&path)? {
+                if photo_path.is_dir() {
+                    collect_unplaced(
+                        &photo_path,
+                        UnplacedReason::TooDeep,
+                        &mut result.unplaced_photos,
+                    )?;
+                } else if photo_path.is_file() && is_photo(&photo_name) {
+                    photos.push(photo_path);
+                }
+            }
+            result.deliveries.push(DeliveryFolder {
                 customer: customer.clone(),
                 delivery_date,
                 path,
@@ -53,8 +126,29 @@ pub fn scan(proof_folder: &Path, today: Date) -> io::Result<Vec<DeliveryFolder>>
             });
         }
     }
-    deliveries.sort_by(|a, b| (&a.customer, a.delivery_date).cmp(&(&b.customer, b.delivery_date)));
-    Ok(deliveries)
+    result
+        .deliveries
+        .sort_by(|a, b| (&a.customer, a.delivery_date).cmp(&(&b.customer, b.delivery_date)));
+    result.unplaced_photos.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(result)
+}
+
+fn collect_unplaced(
+    dir: &Path,
+    reason: UnplacedReason,
+    photos: &mut Vec<UnplacedPhoto>,
+) -> io::Result<()> {
+    for (name, path) in visible_entries(dir)? {
+        if path.is_dir() {
+            collect_unplaced(&path, reason.clone(), photos)?;
+        } else if path.is_file() && is_photo(&name) {
+            photos.push(UnplacedPhoto {
+                path,
+                reason: reason.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Entries of `dir` whose names are valid UTF-8 and not hidden, sorted.
@@ -73,15 +167,18 @@ fn visible_entries(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
 }
 
 /// `YYYY-MM-DD`, exactly, and a real calendar date.
-fn delivery_date(name: &str) -> Option<Date> {
+fn date_shape_ok(name: &str) -> bool {
     let b = name.as_bytes();
-    let shape_ok = b.len() == 10
+    b.len() == 10
         && b[4] == b'-'
         && b[7] == b'-'
         && b.iter()
             .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
-    if !shape_ok {
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+fn delivery_date(name: &str) -> Option<Date> {
+    if !date_shape_ok(name) {
         return None;
     }
     Date::new(

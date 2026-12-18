@@ -69,6 +69,19 @@ deliveries-empty = Belum ada pengiriman di folder bukti.
 deliveries-none-match = Tidak ada pengiriman yang cocok dengan saringan.
 deliveries-shown = Menampilkan { $shown } dari { $total } pengiriman.
 
+## Foto yang belum ditempatkan dan peringatan nama pelanggan
+unplaced-heading = Foto yang belum ditempatkan
+unplaced-empty = Tidak ada foto yang belum ditempatkan.
+unplaced-reason-root = Foto ini berada langsung di folder bukti; pindahkan ke folder pelanggan dan tanggal pengiriman.
+unplaced-reason-customer-folder = Foto ini berada langsung di folder pelanggan; pindahkan ke folder tanggal pengiriman.
+unplaced-reason-invalid-date-format = Nama folder pengiriman harus menggunakan format YYYY-MM-DD.
+unplaced-reason-impossible-date = Folder pengiriman memiliki tanggal yang tidak mungkin.
+unplaced-reason-future-date = Tanggal folder pengiriman berada di masa depan.
+unplaced-reason-too-deep = Foto ini berada di dalam subfolder di bawah folder pengiriman.
+unplaced-reason-customer-name-too-long = Nama folder pelanggan terlalu panjang untuk judul post Discord.
+customer-name-warning = Folder pelanggan “{ $customer }” mirip dengan post Discord “{ $existing }” dalam huruf besar-kecil atau spasi. Keduanya tidak akan digabungkan.
+customer-warning-lookup-error = Peringatan nama pelanggan tidak dapat diperiksa: { $problem }
+
 ## Detail pengiriman
 delivery-detail-back = Kembali ke daftar pengiriman
 delivery-detail-customer = Pelanggan

@@ -193,7 +193,12 @@ mod tests {
     }
 
     fn scan(deliveries: Vec<DeliveryScan>) -> ProofFolderScan {
-        ProofFolderScan { deliveries }
+        ProofFolderScan {
+            deliveries,
+            unplaced_photos: Vec::new(),
+            customer_name_warnings: Vec::new(),
+            customer_name_warning_error: None,
+        }
     }
 
     /// `rows` built from (customer, day) pairs, all uploaded.

@@ -16,6 +16,7 @@ use crate::indonesian_date;
 use crate::notice::{Notice, keys};
 use crate::photo_preparation::{self, PrepareError};
 use crate::proof_folder::{self, DeliveryFolder};
+pub use crate::proof_folder::{UnplacedPhoto, UnplacedReason};
 use crate::proof_forum::{CustomerPost, CustomerPostId, ProofForum, ProofForumError};
 use crate::upload_ledger::{UploadLedger, UploadedPhoto};
 
@@ -141,6 +142,15 @@ impl UploadPassReport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofFolderScan {
     pub deliveries: Vec<DeliveryScan>,
+    pub unplaced_photos: Vec<UnplacedPhoto>,
+    pub customer_name_warnings: Vec<CustomerNameWarning>,
+    pub customer_name_warning_error: Option<EngineError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerNameWarning {
+    pub customer: String,
+    pub existing_title: String,
 }
 
 /// One Delivery: its Pending Photos and the photos already uploaded.
@@ -186,12 +196,13 @@ impl UploadEngine {
         }
     }
 
-    /// Valid Deliveries in the Proof Folder, each with its Pending and
-    /// uploaded photos. Touches nothing in Discord.
+    /// Current Deliveries and Unplaced Photos. Touches nothing in Discord.
     pub fn scan(&self) -> Result<ProofFolderScan, EngineError> {
         let ledger = self.open_ledger()?;
         let mut deliveries = Vec::new();
-        for folder in self.delivery_folders()? {
+        let folder_scan = self.scan_folders()?;
+        let customer_names = folder_scan.customers.clone();
+        for folder in folder_scan.deliveries {
             let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
             for photo in hash_photos(&folder)? {
                 if ledger.is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash) {
@@ -212,7 +223,14 @@ impl UploadEngine {
                 customer_post_url,
             });
         }
-        Ok(ProofFolderScan { deliveries })
+        let (customer_name_warnings, customer_name_warning_error) =
+            self.customer_name_warnings(&customer_names);
+        Ok(ProofFolderScan {
+            deliveries,
+            unplaced_photos: folder_scan.unplaced_photos,
+            customer_name_warnings,
+            customer_name_warning_error,
+        })
     }
 
     /// Uploads every Pending Photo: per Delivery, into the Customer Post
@@ -387,9 +405,42 @@ impl UploadEngine {
     }
 
     fn delivery_folders(&self) -> Result<Vec<DeliveryFolder>, EngineError> {
+        Ok(self.scan_folders()?.deliveries)
+    }
+
+    fn scan_folders(&self) -> Result<proof_folder::FolderScan, EngineError> {
         proof_folder::scan(&self.proof_folder, self.clock.today()).map_err(|e| {
             EngineError::io(keys::ERROR_PROOF_FOLDER_UNREADABLE, &self.proof_folder, &e)
         })
+    }
+
+    fn customer_name_warnings(
+        &self,
+        customers: &[String],
+    ) -> (Vec<CustomerNameWarning>, Option<EngineError>) {
+        let customers: Vec<_> = customers.iter().map(String::as_str).collect();
+        let posts = match self.forum.list_customer_posts() {
+            Ok(posts) => posts,
+            Err(error) => return (Vec::new(), Some(error.into())),
+        };
+        let mut warnings = Vec::new();
+        for customer in customers {
+            for post in &posts {
+                if customer != post.title
+                    && normalize_customer(customer) == normalize_customer(&post.title)
+                {
+                    warnings.push(CustomerNameWarning {
+                        customer: customer.to_owned(),
+                        existing_title: post.title.clone(),
+                    });
+                }
+            }
+        }
+        warnings.sort_by(|a, b| {
+            (&a.customer, &a.existing_title).cmp(&(&b.customer, &b.existing_title))
+        });
+        warnings.dedup();
+        (warnings, None)
     }
 
     fn open_ledger(&self) -> Result<UploadLedger, EngineError> {
@@ -413,6 +464,13 @@ fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError>
                 content_hash: format!("{:x}", Sha256::digest(&bytes)),
             })
         })
+        .collect()
+}
+
+fn normalize_customer(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
         .collect()
 }
 

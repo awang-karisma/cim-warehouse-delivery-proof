@@ -100,6 +100,110 @@ fn names(list: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn unplaced_photos_are_reported_and_never_uploaded() {
+    use warehouse_delivery_proof::upload_engine::UnplacedReason;
+
+    let world = World::new();
+    let root = world.put("root.JPG", "red-8x6.jpg");
+    let customer = world.put("Customer/direct.png", "red-8x6.jpg");
+    let invalid = world.put("Customer/not-a-date/a.jpg", "red-8x6.jpg");
+    let impossible = world.put("Customer/2026-02-30/a.jpg", "red-8x6.jpg");
+    let future = world.put("Customer/2026-12-19/a.jpg", "red-8x6.jpg");
+    let deep = world.put("Customer/2026-12-17/nested/a.jpg", "red-8x6.jpg");
+    let long = world.put(
+        &format!("{}/2026-12-17/a.jpg", "x".repeat(101)),
+        "red-8x6.jpg",
+    );
+    let valid = world.put("Customer/2026-12-17/valid.JPG", "blue-8x6.jpg");
+    world.put_bytes("Customer/2026-12-17/video.mp4", b"video");
+    world.put_bytes("Customer/2026-12-17/.hidden.jpg", b"hidden");
+    world.put_bytes("Customer/2026-12-17/Thumbs.db", b"thumb");
+    world.put_bytes("Customer/2026-12-17/desktop.ini", b"config");
+    world.put_bytes("Customer/2026-12-17/.DS_Store", b"metadata");
+
+    let scan = world.engine().scan().unwrap();
+    for (path, reason) in [
+        (root, UnplacedReason::Root),
+        (customer, UnplacedReason::CustomerFolder),
+        (invalid, UnplacedReason::InvalidDateFormat),
+        (impossible, UnplacedReason::ImpossibleDate),
+        (future, UnplacedReason::FutureDate),
+        (deep, UnplacedReason::TooDeep),
+        (long, UnplacedReason::CustomerNameTooLong),
+    ] {
+        assert!(
+            scan.unplaced_photos
+                .iter()
+                .any(|p| p.path == path && p.reason == reason)
+        );
+    }
+    assert_eq!(scan.unplaced_photos.len(), 7);
+    assert_eq!(scan.deliveries[0].pending_photos, [valid]);
+    assert_eq!(world.engine().upload_pass().unwrap().uploaded_photos, 1);
+    assert_eq!(world.attachment_count(), 1);
+}
+
+#[test]
+fn scan_warns_about_near_names_including_archived_posts_without_merging() {
+    let world = World::new();
+    let post = world
+        .forum
+        .create_customer_post("Puskesmas Ubung", "first")
+        .unwrap();
+    world.forum.archive(&post.id);
+    world.put(" puskesmas   UBUNG /2026-12-17/a.jpg", "red-8x6.jpg");
+    let engine = world.engine();
+
+    let scan = engine.scan().unwrap();
+    assert_eq!(scan.customer_name_warnings.len(), 1);
+    assert_eq!(
+        scan.customer_name_warnings[0].customer,
+        " puskesmas   UBUNG "
+    );
+    assert_eq!(
+        scan.customer_name_warnings[0].existing_title,
+        "Puskesmas Ubung"
+    );
+    assert!(scan.customer_name_warning_error.is_none());
+
+    engine.upload_pass().unwrap();
+    assert_eq!(world.photo_messages("Puskesmas Ubung").len(), 0);
+    assert_eq!(world.photo_messages(" puskesmas   UBUNG ").len(), 1);
+    assert_eq!(engine.scan().unwrap().customer_name_warnings.len(), 1);
+}
+
+#[test]
+fn scan_keeps_local_results_when_warning_lookup_fails_and_refreshes() {
+    let world = World::new();
+    world
+        .forum
+        .create_customer_post("CUSTOMER", "first")
+        .unwrap();
+    let unplaced = world.put("root.jpg", "red-8x6.jpg");
+    world.put("Customer/2026-12-17/a.jpg", "red-8x6.jpg");
+    let engine = world.engine();
+    world
+        .forum
+        .fail_next_call(ProofForumError::Unavailable("offline".into()));
+
+    let offline = engine.scan().unwrap();
+    assert_eq!(offline.deliveries.len(), 1);
+    assert_eq!(offline.unplaced_photos[0].path, unplaced);
+    assert_eq!(
+        offline.customer_name_warning_error.unwrap().notice().key,
+        keys::ERROR_DISCORD_UNAVAILABLE
+    );
+    assert!(offline.customer_name_warnings.is_empty());
+
+    fs::remove_file(unplaced).unwrap();
+    let online = engine.scan().unwrap();
+    assert!(online.unplaced_photos.is_empty());
+    assert!(online.customer_name_warning_error.is_none());
+    assert_eq!(online.customer_name_warnings[0].customer, "Customer");
+    assert_eq!(online.customer_name_warnings[0].existing_title, "CUSTOMER");
+}
+
+#[test]
 fn first_pass_creates_the_customer_post_and_posts_the_delivery_labelled_in_indonesian() {
     let world = World::new();
     world.put("Puskesmas Ubung/2026-12-17/IMG_0001.jpg", "red-8x6.jpg");

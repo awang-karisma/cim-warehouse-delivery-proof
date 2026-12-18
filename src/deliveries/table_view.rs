@@ -16,13 +16,29 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use jiff::civil::Date;
 use warehouse_delivery_proof::notice::Notice;
-use warehouse_delivery_proof::upload_engine::{EngineError, ProofFolderScan, UploadPassReport};
+use warehouse_delivery_proof::upload_engine::{
+    EngineError, ProofFolderScan, UnplacedReason, UploadPassReport,
+};
 
 use super::detail_view::{DeliveryDetailView, DetailEvent};
 use super::{DeliveryRow, DeliveryStatus, Query, SortColumn, SortOrder, rows, visible};
 use crate::i18n::{self, Language, Message};
 use crate::shell::Translate;
 use crate::upload_now_view::MakeEngine;
+
+fn unplaced_reason(reason: &UnplacedReason) -> Message {
+    match reason {
+        UnplacedReason::Root => Message::new("unplaced-reason-root"),
+        UnplacedReason::CustomerFolder => Message::new("unplaced-reason-customer-folder"),
+        UnplacedReason::InvalidDateFormat => Message::new("unplaced-reason-invalid-date-format"),
+        UnplacedReason::ImpossibleDate => Message::new("unplaced-reason-impossible-date"),
+        UnplacedReason::FutureDate => Message::new("unplaced-reason-future-date"),
+        UnplacedReason::TooDeep => Message::new("unplaced-reason-too-deep"),
+        UnplacedReason::CustomerNameTooLong => {
+            Message::new("unplaced-reason-customer-name-too-long")
+        }
+    }
+}
 
 /// A date written out in the active language, e.g. "17 Desember 2026".
 pub fn format_date(cx: &App, date: Date) -> SharedString {
@@ -318,6 +334,7 @@ impl DeliveriesView {
             return;
         }
         self.scanning = true;
+        self.scan_error = None;
         cx.notify();
         let make_engine = self.make_engine.clone();
         cx.spawn(async move |this, cx| {
@@ -332,7 +349,10 @@ impl DeliveriesView {
                         view.scan = Some(scan);
                         view.scan_error = None;
                     }
-                    Err(error) => view.scan_error = Some(error.notice().clone()),
+                    Err(error) => {
+                        view.scan = None;
+                        view.scan_error = Some(error.notice().clone());
+                    }
                 }
                 view.refresh_rows(cx);
                 if std::mem::take(&mut view.rescan) {
@@ -454,7 +474,7 @@ impl DeliveriesView {
                 Label::new(cx.message(&Message::from(error))).text_color(cx.theme().danger),
             );
         }
-        if self.scanning && self.scan.is_none() {
+        if self.scanning {
             return Some(Label::new(cx.t("deliveries-scanning")));
         }
         let table = self.table.read(cx).delegate();
@@ -469,6 +489,54 @@ impl DeliveriesView {
             )
             .text_color(cx.theme().muted_foreground)
         })
+    }
+
+    fn scan_issues(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scan = self.scan.as_ref();
+        let mut section = v_flex()
+            .gap_2()
+            .child(div().text_lg().child(cx.t("unplaced-heading")));
+        if let Some(scan) = scan {
+            if scan.unplaced_photos.is_empty() {
+                section = section.child(Label::new(cx.t("unplaced-empty")));
+            }
+            for photo in &scan.unplaced_photos {
+                section = section.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().child(photo.path.to_string_lossy().into_owned()))
+                        .child(
+                            Label::new(cx.message(&unplaced_reason(&photo.reason)))
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                );
+            }
+            if let Some(error) = &scan.customer_name_warning_error {
+                let problem = cx.message(&Message::from(error.notice()));
+                section = section.child(
+                    Label::new(
+                        cx.message(
+                            &Message::new("customer-warning-lookup-error")
+                                .arg("problem", problem.as_ref()),
+                        ),
+                    )
+                    .text_color(cx.theme().danger),
+                );
+            }
+            for warning in &scan.customer_name_warnings {
+                section = section.child(
+                    Label::new(
+                        cx.message(
+                            &Message::new("customer-name-warning")
+                                .arg("customer", warning.customer.as_str())
+                                .arg("existing", warning.existing_title.as_str()),
+                        ),
+                    )
+                    .text_color(cx.theme().danger),
+                );
+            }
+        }
+        section
     }
 }
 
@@ -488,5 +556,6 @@ impl Render for DeliveriesView {
                     .child(DataTable::new(&self.table).stripe(true).small()),
             )
             .children(self.status_line(cx))
+            .child(self.scan_issues(cx))
     }
 }

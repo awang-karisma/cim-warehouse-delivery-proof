@@ -304,6 +304,25 @@ mod tests {
     }
 
     #[test]
+    fn customer_warnings_format_both_names_and_lookup_errors() {
+        for language in Language::ALL {
+            let t = Translator::new(language);
+            let warning = t.format(
+                &Message::new("customer-name-warning")
+                    .arg("customer", "Acme")
+                    .arg("existing", "ACME"),
+            );
+            assert!(
+                warning.contains("Acme") && warning.contains("ACME"),
+                "{warning}"
+            );
+            let error =
+                t.format(&Message::new("customer-warning-lookup-error").arg("problem", "offline"));
+            assert!(error.contains("offline"), "{error}");
+        }
+    }
+
+    #[test]
     fn formats_arguments_without_isolation_marks() {
         let t = Translator::from_catalogs(
             Language::English,
