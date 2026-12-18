@@ -89,10 +89,11 @@ impl MainWindow {
                         cx.t("settings-start-disabled")
                     })
                     .outline()
-                    .on_click(cx.listener(|_, _, _, _| {
+                    .on_click(cx.listener(|_, _, _, cx| {
                         if let Err(error) = toggle_start_on_boot() {
                             log::error!("could not change start-on-boot: {error}");
                         }
+                        cx.notify();
                     })),
             )
             .child(
@@ -128,16 +129,7 @@ fn toggle_start_on_boot() -> Result<(), String> {
     let mut settings = Settings::load(&path).map_err(|error| error.to_string())?;
     settings.start_on_boot = !settings.start_on_boot;
     crate::start_on_boot::system()?.set_enabled(settings.start_on_boot)?;
-    let bytes = serde_json::to_vec_pretty(&serde_json::json!({
-        "proof_folder": settings.proof_folder,
-        "server_id": settings.server_id,
-        "category_id": settings.category_id,
-        "proof_forum_id": settings.proof_forum_id,
-        "time_zone": settings.time_zone,
-        "start_on_boot": settings.start_on_boot,
-    }))
-    .map_err(|error| error.to_string())?;
-    std::fs::write(path, bytes).map_err(|error| error.to_string())
+    settings.save(&path)
 }
 
 impl Render for MainWindow {

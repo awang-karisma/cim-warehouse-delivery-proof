@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::clock::SystemClock;
 use crate::notice::{Notice, keys};
@@ -31,7 +31,7 @@ pub const BOT_TOKEN_VARIABLE: &str = "BUKTI_KIRIM_DISCORD_TOKEN";
 /// The app's folder name inside the OS config and data folders.
 const APP_FOLDER: &str = env!("CARGO_PKG_NAME");
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub proof_folder: PathBuf,
@@ -76,6 +76,13 @@ impl Settings {
         let settings: Self = serde_json::from_slice(&bytes).map_err(|e| invalid(path, e))?;
         settings.time_zone(path)?;
         Ok(settings)
+    }
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
+        std::fs::write(path, bytes).map_err(|error| error.to_string())
     }
 
     fn time_zone(&self, path: &Path) -> Result<TimeZone, EngineError> {
@@ -166,6 +173,16 @@ mod tests {
                 start_on_boot: true,
             }
         );
+    }
+
+    #[test]
+    fn loads_saved_category_and_disabled_start_on_boot() {
+        let (_dir, path) = write(
+            r#"{"proof_folder":"/srv/bukti","server_id":"1","category_id":"1a","proof_forum_id":"2","start_on_boot":false}"#,
+        );
+        let settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.category_id.as_deref(), Some("1a"));
+        assert!(!settings.start_on_boot);
     }
 
     #[test]

@@ -45,6 +45,45 @@ pub struct AppRoot {
 }
 
 impl AppRoot {
+    fn subscribe_setup(
+        cx: &mut Context<Self>,
+        setup: &Entity<SetupView>,
+        window_handle: gpui::AnyWindowHandle,
+    ) {
+        cx.subscribe(setup, move |root, _, _: &SetupCompleted, cx| {
+            if let Ok(main) = cx.update_window(window_handle, |_, window, cx| {
+                cx.new(|cx| crate::shell::main_window::MainWindow::new(window, cx))
+            }) {
+                Self::subscribe_main(cx, &main, window_handle);
+                root.setup = None;
+                root.main = Some(main);
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    fn subscribe_main(
+        cx: &mut Context<Self>,
+        main: &Entity<crate::shell::main_window::MainWindow>,
+        window_handle: gpui::AnyWindowHandle,
+    ) {
+        cx.subscribe(
+            main,
+            move |root, _, _: &crate::shell::main_window::OpenSettings, cx| {
+                if let Ok(setup) = cx.update_window(window_handle, |_, window, cx| {
+                    cx.new(|cx| SetupView::new(window, cx))
+                }) {
+                    Self::subscribe_setup(cx, &setup, window_handle);
+                    root.setup = Some(setup);
+                    root.main = None;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+    }
+
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -53,49 +92,14 @@ impl AppRoot {
     ) -> Self {
         if first_run {
             let setup = cx.new(|cx| SetupView::new(window, cx));
-            cx.subscribe(&setup, move |root, _, _: &SetupCompleted, cx| {
-                if let Ok(main) = cx.update_window(window_handle, |_, window, cx| {
-                    cx.new(|cx| crate::shell::main_window::MainWindow::new(window, cx))
-                }) {
-                    let main_for_settings = main.clone();
-                    cx.subscribe(
-                        &main_for_settings,
-                        move |root, _, _: &crate::shell::main_window::OpenSettings, cx| {
-                            if let Ok(setup) = cx.update_window(window_handle, |_, window, cx| {
-                                cx.new(|cx| SetupView::new(window, cx))
-                            }) {
-                                root.setup = Some(setup);
-                                root.main = None;
-                                cx.notify();
-                            }
-                        },
-                    )
-                    .detach();
-                    root.setup = None;
-                    root.main = Some(main);
-                }
-                cx.notify();
-            })
-            .detach();
+            Self::subscribe_setup(cx, &setup, window_handle);
             Self {
                 setup: Some(setup),
                 main: None,
             }
         } else {
             let main = cx.new(|cx| crate::shell::main_window::MainWindow::new(window, cx));
-            cx.subscribe(
-                &main,
-                move |root, _, _: &crate::shell::main_window::OpenSettings, cx| {
-                    if let Ok(setup) = cx.update_window(window_handle, |_, window, cx| {
-                        cx.new(|cx| SetupView::new(window, cx))
-                    }) {
-                        root.setup = Some(setup);
-                        root.main = None;
-                        cx.notify();
-                    }
-                },
-            )
-            .detach();
+            Self::subscribe_main(cx, &main, window_handle);
             Self {
                 setup: None,
                 main: Some(main),
@@ -131,9 +135,13 @@ pub struct SetupView {
     selected_category: Option<DiscordCategory>,
     forums: Vec<ProofForumCandidate>,
     selected_forum: Option<ProofForumCandidate>,
+    preferred_server_id: Option<String>,
+    preferred_category_id: Option<String>,
+    preferred_forum_id: Option<String>,
     identity: Option<BotIdentity>,
     permission: Option<PermissionReport>,
     invite_url: Option<String>,
+    invite_opened: bool,
     checked_token: Option<String>,
     poll: Option<Task<()>>,
     start_on_boot: bool,
@@ -174,7 +182,7 @@ impl SetupView {
         Self {
             step: 0,
             language: crate::i18n::system_language(),
-            proof_folder: defaults.map(|s| s.proof_folder),
+            proof_folder: defaults.as_ref().map(|s| s.proof_folder.clone()),
             token,
             server_id,
             forum_id,
@@ -184,12 +192,23 @@ impl SetupView {
             selected_category: None,
             forums: Vec::new(),
             selected_forum: None,
+            preferred_server_id: defaults.as_ref().map(|settings| settings.server_id.clone()),
+            preferred_category_id: defaults
+                .as_ref()
+                .and_then(|settings| settings.category_id.clone()),
+            preferred_forum_id: defaults
+                .as_ref()
+                .map(|settings| settings.proof_forum_id.clone()),
             identity: None,
             permission: None,
             invite_url: None,
+            invite_opened: false,
             checked_token: None,
             poll: None,
-            start_on_boot: true,
+            start_on_boot: defaults
+                .as_ref()
+                .map(|settings| settings.start_on_boot)
+                .unwrap_or(true),
             status: None,
             store: Arc::new(KeyringCredentialStore),
             setup: None,
@@ -283,17 +302,31 @@ impl SetupView {
         let Some(setup) = self.setup.clone() else {
             return;
         };
+        let preferred_server_id = self.preferred_server_id.clone();
+        let preferred_category_id = self.preferred_category_id.clone();
+        let preferred_forum_id = self.preferred_forum_id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let servers = setup.list_servers()?;
-                    let server = servers.first().cloned();
+                    let server = preferred_server_id
+                        .as_deref()
+                        .and_then(|id| servers.iter().find(|server| server.id == id).cloned())
+                        .or_else(|| servers.first().cloned());
                     let categories = match &server {
                         Some(server) => setup.list_categories(&server.id)?,
                         None => Vec::new(),
                     };
-                    let category = categories.first().cloned();
+                    let category = preferred_category_id
+                        .as_deref()
+                        .and_then(|id| {
+                            categories
+                                .iter()
+                                .find(|category| category.id == id)
+                                .cloned()
+                        })
+                        .or_else(|| categories.first().cloned());
                     let forums = match &server {
                         Some(server) => setup.list_proof_forums(
                             &server.id,
@@ -301,7 +334,10 @@ impl SetupView {
                         )?,
                         None => Vec::new(),
                     };
-                    let forum = forums.first().cloned();
+                    let forum = preferred_forum_id
+                        .as_deref()
+                        .and_then(|id| forums.iter().find(|forum| forum.id == id).cloned())
+                        .or_else(|| forums.first().cloned());
                     let permission = match (&server, &forum) {
                         (Some(server), Some(forum)) => {
                             Some(setup.check_permissions(&server.id, &forum.id)?)
@@ -323,6 +359,12 @@ impl SetupView {
                         view.forums = forums;
                         view.selected_forum = forum;
                         view.permission = permission;
+                        if view.servers.is_empty() && !view.invite_opened {
+                            if let Some(url) = &view.invite_url {
+                                cx.open_url(url);
+                                view.invite_opened = true;
+                            }
+                        }
                         view.set_status("setup-servers-loaded");
                         if !view.servers.is_empty() {
                             view.step = 4;
@@ -336,6 +378,86 @@ impl SetupView {
         })
         .detach();
     }
+    fn select_server(&mut self, server: DiscordServer, cx: &mut Context<Self>) {
+        let server_id = server.id.clone();
+        self.selected_server = Some(server);
+        self.selected_category = None;
+        self.selected_forum = None;
+        self.categories.clear();
+        self.forums.clear();
+        self.permission = None;
+        let Some(setup) = self.setup.clone() else {
+            cx.notify();
+            return;
+        };
+        let requested_server_id = server_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { setup.list_categories(&server_id) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view
+                    .selected_server
+                    .as_ref()
+                    .is_some_and(|server| server.id == requested_server_id)
+                {
+                    if let Ok(categories) = result {
+                        view.categories = categories;
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn select_category(&mut self, category: DiscordCategory, cx: &mut Context<Self>) {
+        let Some(server) = self.selected_server.clone() else {
+            return;
+        };
+        let category_id = category.id.clone();
+        self.selected_category = Some(category);
+        self.selected_forum = None;
+        self.forums.clear();
+        self.permission = None;
+        let Some(setup) = self.setup.clone() else {
+            cx.notify();
+            return;
+        };
+        let server_id = server.id;
+        let requested_server_id = server_id.clone();
+        let requested_category_id = category_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { setup.list_proof_forums(&server_id, Some(&category_id)) })
+                .await;
+            this.update(cx, |view, cx| {
+                let current_category = view
+                    .selected_category
+                    .as_ref()
+                    .map(|category| category.id.as_str());
+                let current_server = view
+                    .selected_server
+                    .as_ref()
+                    .map(|server| server.id.as_str());
+                if current_server == Some(requested_server_id.as_str())
+                    && current_category == Some(requested_category_id.as_str())
+                {
+                    if let Ok(forums) = result {
+                        view.forums = forums;
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
 
     fn check_selected_forum(&mut self, cx: &mut Context<Self>) {
         let (Some(setup), Some(server), Some(forum)) = (
@@ -345,16 +467,31 @@ impl SetupView {
         ) else {
             return;
         };
+        let requested_server_id = server.id;
+        let requested_forum_id = forum.id;
+        let request_server_id = requested_server_id.clone();
+        let request_forum_id = requested_forum_id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { setup.check_permissions(&server.id, &forum.id) })
+                .spawn(
+                    async move { setup.check_permissions(&request_server_id, &request_forum_id) },
+                )
                 .await;
             this.update(cx, |view, cx| {
-                if let Ok(permission) = result {
-                    view.permission = Some(permission);
+                let current_server = view
+                    .selected_server
+                    .as_ref()
+                    .map(|server| server.id.as_str());
+                let current_forum = view.selected_forum.as_ref().map(|forum| forum.id.as_str());
+                if current_server == Some(requested_server_id.as_str())
+                    && current_forum == Some(requested_forum_id.as_str())
+                {
+                    if let Ok(permission) = result {
+                        view.permission = Some(permission);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             })
             .ok();
         })
@@ -400,24 +537,20 @@ impl SetupView {
         }
         let path = settings::settings_path();
         let result = (|| -> Result<(), String> {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
             let boot = crate::start_on_boot::system()?;
             boot.set_enabled(self.start_on_boot)?;
-            let json = serde_json::json!({
-                "proof_folder": folder,
-                "server_id": server_id,
-                "category_id": self.selected_category.as_ref().map(|category| category.id.clone()),
-                "proof_forum_id": forum_id,
-                "time_zone": "Asia/Makassar",
-                "start_on_boot": self.start_on_boot
-            });
-            std::fs::write(
-                &path,
-                serde_json::to_vec_pretty(&json).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
+            let settings = Settings {
+                proof_folder: folder,
+                server_id,
+                category_id: self
+                    .selected_category
+                    .as_ref()
+                    .map(|category| category.id.clone()),
+                proof_forum_id: forum_id,
+                time_zone: load_existing_settings().and_then(|settings| settings.time_zone),
+                start_on_boot: self.start_on_boot,
+            };
+            settings.save(&path)?;
             self.store.set(&token)
         })();
         match result {
@@ -523,8 +656,7 @@ impl SetupView {
                                 .selected(selected)
                                 .outline()
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.selected_server = Some(server.clone());
-                                    cx.notify();
+                                    view.select_server(server.clone(), cx);
                                 }))
                         })),
                 )
@@ -539,8 +671,7 @@ impl SetupView {
                                 .selected(selected)
                                 .outline()
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.selected_category = Some(category.clone());
-                                    cx.notify();
+                                    view.select_category(category.clone(), cx);
                                 }))
                         })),
                 )
