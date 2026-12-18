@@ -1,3 +1,9 @@
+## [0.1.0-dev.3](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.2...v0.1.0-dev.3) (2026-12-18)
+
+### Features
+
+* **database:** keep the upload ledger in SQLite with frozen migrations ([8494be3](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/8494be31944d7b346813d49ad753e5944df43d2e))
+
 ## [0.1.0-dev.2](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.1...v0.1.0-dev.2) (2026-12-18)
 
 ### Features
