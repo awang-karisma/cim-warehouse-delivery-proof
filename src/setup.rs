@@ -359,11 +359,12 @@ impl SetupView {
                         view.forums = forums;
                         view.selected_forum = forum;
                         view.permission = permission;
-                        if view.servers.is_empty() && !view.invite_opened {
-                            if let Some(url) = &view.invite_url {
-                                cx.open_url(url);
-                                view.invite_opened = true;
-                            }
+                        if view.servers.is_empty()
+                            && !view.invite_opened
+                            && let Some(url) = &view.invite_url
+                        {
+                            cx.open_url(url);
+                            view.invite_opened = true;
                         }
                         view.set_status("setup-servers-loaded");
                         if !view.servers.is_empty() {
