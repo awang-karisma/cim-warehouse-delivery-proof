@@ -37,11 +37,20 @@ pub struct Settings {
     pub proof_folder: PathBuf,
     /// The Discord server (guild) id.
     pub server_id: String,
+    /// The Discord category containing the Proof Forum, when selected.
+    #[serde(default)]
+    pub category_id: Option<String>,
     /// The Proof Forum channel id.
     pub proof_forum_id: String,
     /// IANA name, e.g. `Asia/Makassar` (WITA). Defaults to the PC's own.
     #[serde(default)]
     pub time_zone: Option<String>,
+    #[serde(default = "default_start_on_boot")]
+    pub start_on_boot: bool,
+}
+
+fn default_start_on_boot() -> bool {
+    true
 }
 
 /// `<config folder>/warehouse-delivery-proof/settings.json`.
@@ -84,23 +93,41 @@ fn invalid(path: &Path, error: impl std::fmt::Display) -> EngineError {
         .into()
 }
 
-/// The bot token from `lookup(BOT_TOKEN_VARIABLE)`.
-pub fn bot_token(lookup: impl Fn(&str) -> Option<String>) -> Result<String, EngineError> {
-    lookup(BOT_TOKEN_VARIABLE)
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| {
-            Notice::new(keys::ERROR_TOKEN_MISSING)
-                .arg("variable", BOT_TOKEN_VARIABLE)
-                .into()
-        })
+/// Reads the token from the OS credential store. There is deliberately no
+/// environment fallback in production.
+pub fn stored_bot_token(
+    store: &dyn crate::credentials::CredentialStore,
+) -> Result<String, EngineError> {
+    match store.get() {
+        Ok(Some(token)) if !token.trim().is_empty() => Ok(token),
+        Ok(Some(_)) | Ok(None) => Err(Notice::new(keys::ERROR_TOKEN_MISSING)
+            .arg("variable", "credential store")
+            .into()),
+        Err(detail) => Err(Notice::new(keys::ERROR_TOKEN_MISSING)
+            .arg("variable", format!("credential store ({detail})"))
+            .into()),
+    }
 }
 
-/// The production engine: the settings file, the bot token from the
-/// environment, the real Discord adapter and the ledger in the data folder.
+/// Whether settings and credentials are complete enough to start uploads.
+pub fn is_complete(settings: &Settings, store: &dyn crate::credentials::CredentialStore) -> bool {
+    !settings.proof_folder.as_os_str().is_empty()
+        && !settings.server_id.trim().is_empty()
+        && !settings.proof_forum_id.trim().is_empty()
+        && store
+            .get()
+            .ok()
+            .flatten()
+            .is_some_and(|token| !token.trim().is_empty())
+}
+
+/// The production engine: settings, the OS credential store, the real Discord
+/// adapter and the ledger.
 pub fn upload_engine() -> Result<UploadEngine, EngineError> {
     let path = settings_path();
     let settings = Settings::load(&path)?;
-    let token = bot_token(|name| std::env::var(name).ok())?;
+    let store = crate::credentials::KeyringCredentialStore;
+    let token = stored_bot_token(&store)?;
     crate::activity_log::redact(&token);
     let forum = DiscordProofForum::new(&token, &settings.server_id, &settings.proof_forum_id);
     Ok(UploadEngine::new(
@@ -133,8 +160,10 @@ mod tests {
             Settings {
                 proof_folder: "/srv/bukti".into(),
                 server_id: "1".into(),
+                category_id: None,
                 proof_forum_id: "2".into(),
                 time_zone: Some("Asia/Makassar".into()),
+                start_on_boot: true,
             }
         );
     }
@@ -165,16 +194,16 @@ mod tests {
     }
 
     #[test]
-    fn the_bot_token_comes_from_the_environment() {
-        let token = bot_token(|name| (name == BOT_TOKEN_VARIABLE).then(|| "abc".into()));
-        assert_eq!(token.unwrap(), "abc");
-        for missing in [None, Some(" ".to_owned())] {
-            let error = bot_token(|_| missing.clone()).unwrap_err();
-            assert_eq!(error.notice().key, keys::ERROR_TOKEN_MISSING);
-            assert_eq!(
-                error.notice().get("variable").as_deref(),
-                Some(BOT_TOKEN_VARIABLE)
-            );
-        }
+    fn incomplete_settings_or_missing_credentials_require_setup() {
+        use crate::credentials::{CredentialStore, MemoryCredentialStore};
+        let (_dir, path) =
+            write(r#"{"proof_folder":"/srv/bukti","server_id":"1","proof_forum_id":"2"}"#);
+        let mut settings = Settings::load(&path).unwrap();
+        let store = MemoryCredentialStore::new();
+        assert!(!is_complete(&settings, &store));
+        store.set("test-token").unwrap();
+        assert!(is_complete(&settings, &store));
+        settings.proof_forum_id.clear();
+        assert!(!is_complete(&settings, &store));
     }
 }

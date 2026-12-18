@@ -5,7 +5,7 @@
 //! (`QuitMode::Explicit`). Patterns from
 //! `.scratch/delivery-proof/prototype-tray-heic-findings.md`.
 
-mod main_window;
+pub(crate) mod main_window;
 mod tray;
 
 use std::path::PathBuf;
@@ -108,7 +108,7 @@ pub fn language(cx: &App) -> Language {
 
 /// Switches the window and tray text to `language` right away and remembers
 /// the choice for the next start.
-fn set_language(language: Language, cx: &mut App) {
+pub fn set_language(language: Language, cx: &mut App) {
     if self::language(cx) == language {
         return;
     }
@@ -176,8 +176,10 @@ fn show_window(cx: &mut App) {
         app_id: Some(env!("CARGO_PKG_NAME").to_owned()),
         ..Default::default()
     };
-    let task = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| main_window::MainWindow::new(window, cx))
+    let first_run = crate::setup::needs_setup();
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        let handle = window.window_handle();
+        cx.new(|cx| crate::setup::AppRoot::new(window, cx, first_run, handle))
     });
     cx.spawn(async move |cx| {
         let opened = task.await;

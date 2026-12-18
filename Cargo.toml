@@ -9,6 +9,7 @@ fluent-bundle = "0.16.0"
 gpui-kit = "=1.0.0"            # re-exports GPUI 0.3.0; never list gpui itself
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 jiff = "1.1"
+keyring = "=4.2.0"
 log = "0.4"
 # Pinned exactly (see .scratch/delivery-proof/prototype-tray-heic-findings.md). Native
 # libheif comes from the system package on Linux and from vcpkg DLLs on Windows. `v1_17`
@@ -29,6 +30,9 @@ winresource = "0.1.34"
 [dev-dependencies]
 fluent-syntax = "0.12.0"
 tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 
 [features]
 # Debug builds only: drive the real window from a script or socket

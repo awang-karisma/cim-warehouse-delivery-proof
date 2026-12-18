@@ -14,21 +14,28 @@ The bot token is stored in the OS credential store. A settings screen lets staff
 
 **Status:** ready-for-agent
 
-- [ ] The wizard opens on first launch, or whenever settings are incomplete, and the upload pass doesn't run until setup is complete
-- [ ] The language step comes first and switches the wizard's language immediately
-- [ ] The Proof Folder is chosen with the OS folder picker
-- [ ] A wrong token is rejected at its step with a clear message
-- [ ] The invite step builds the invite link from the bot's application id: scope `bot`, with the production permissions View Channel, Send Messages, Send Messages in Threads, Create Public Threads, Attach Files and Read Message History.
-- [ ] The invite step opens the link in the default browser and also shows it to copy.
-- [ ] The invite step checks Discord every few seconds and moves on automatically once the bot appears in a server. A "Check again" button is also offered.
-- [ ] The invite step explains what to do when the bot is private ("Public Bot" off), since then only its owner can invite it.
-- [ ] If the bot is already in at least one server, the invite step is skipped. The server list offers "Invite to another server", which reopens the same link.
-- [ ] A permission warning on the chosen Proof Forum offers the invite link again, to grant the missing permissions.
-- [ ] The server, category and Proof Forum lists come from Discord through the Proof Forum port
-- [ ] Missing permissions (view, create posts, send messages, attach files, read history) are reported before the wizard finishes
-- [ ] Start-on-boot registers the app to start with `--start-hidden` on Windows and Linux, and unregisters it when turned off
-- [ ] The token is kept in the OS credential store, never in the Proof Folder, the config file or the log
-- [ ] The settings screen edits every wizard choice; changing the token or the Proof Forum re-runs the relevant checks
-- [ ] The temporary config file and environment token from 03 are removed
+- [x] The wizard opens on first launch, or whenever settings are incomplete, and the upload pass doesn't run until setup is complete
+- [x] The language step comes first and switches the wizard's language immediately
+- [x] The Proof Folder is chosen with the OS folder picker
+- [x] A wrong token is rejected at its step with a clear message
+- [x] The invite step builds the invite link from the bot's application id: scope `bot`, with the production permissions View Channel, Send Messages, Send Messages in Threads, Create Public Threads, Attach Files and Read Message History.
+- [x] The invite step opens the link in the default browser and also shows it to copy.
+- [x] The invite step checks Discord every few seconds and moves on automatically once the bot appears in a server. A "Check again" button is also offered.
+- [x] The invite step explains what to do when the bot is private ("Public Bot" off), since then only its owner can invite it.
+- [x] If the bot is already in at least one server, the invite step is skipped. The server list offers "Invite to another server", which reopens the same link.
+- [x] A permission warning on the chosen Proof Forum offers the invite link again, to grant the missing permissions.
+- [x] The server, category and Proof Forum lists come from Discord through the Proof Forum port
+- [x] Missing permissions (view, create posts, send messages, attach files, read history) are reported before the wizard finishes
+- [x] Start-on-boot registers the app to start with `--start-hidden` on Windows and Linux, and unregisters it when turned off
+- [x] The token is kept in the OS credential store, never in the Proof Folder, the config file or the log
+- [x] The settings screen edits every wizard choice; changing the token or the Proof Forum re-runs the relevant checks
+- [x] The main window exposes a start-on-boot toggle that persists the choice and unregisters autostart when disabled
+- [x] The temporary config file and environment token from 03 are removed
 - [ ] Live setup test on the test server, skipped without credentials: the prepared category and Proof Forum are found, permissions are reported sufficient, and a wrong token is rejected, and the invite link carries the expected application id and permissions
-- [ ] Every new piece of UI text exists in both the Indonesian and English catalogs
+- [x] Every new piece of UI text exists in both the Indonesian and English catalogs
+
+## Comments
+
+- Implemented incomplete-settings detection, credential-only production loading, automatic invite polling, private-bot guidance, re-invite actions, invite-to-another-server action, category persistence, a settings editor entry point, and token/forum rechecks before save. Start-on-boot registration was already present on `dev` and remains wired through setup and settings toggle.
+- Verified with `cargo fmt --all`, `cargo check --all-targets`, and `cargo test` (122 passed across 9 suites). Live setup remains skipped because no test-server credentials were available in this environment.
+- Remaining: credentialed live setup contract when test credentials are supplied.

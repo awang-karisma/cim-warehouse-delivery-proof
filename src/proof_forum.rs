@@ -124,6 +124,75 @@ pub trait ProofForum: Send + Sync {
     fn customer_post_url(&self, post: &CustomerPostId) -> String;
 }
 
+/// Information needed to build the Discord bot invite link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotIdentity {
+    pub application_id: String,
+    pub user_id: String,
+    pub public: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscordServer {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscordCategory {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofForumCandidate {
+    pub id: String,
+    pub name: String,
+    pub category_id: Option<String>,
+}
+
+/// The permissions needed for uploads and setup.
+/// View Channel, Send Messages, Send Messages in Threads, Create Public Threads,
+/// Attach Files and Read Message History.
+pub const PRODUCTION_BOT_PERMISSIONS: u64 = 309_237_746_688;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionReport {
+    pub missing: Vec<String>,
+}
+
+impl PermissionReport {
+    pub fn sufficient(&self) -> bool {
+        self.missing.is_empty()
+    }
+}
+
+/// Setup operations used by the first-run wizard. Kept separate from upload
+/// operations so a central server can implement setup without pretending to
+/// be a Proof Forum.
+pub trait SetupForum: Send + Sync {
+    fn bot_identity(&self) -> Result<BotIdentity, ProofForumError>;
+    fn list_servers(&self) -> Result<Vec<DiscordServer>, ProofForumError>;
+    fn list_categories(&self, server_id: &str) -> Result<Vec<DiscordCategory>, ProofForumError>;
+    fn list_proof_forums(
+        &self,
+        server_id: &str,
+        category_id: Option<&str>,
+    ) -> Result<Vec<ProofForumCandidate>, ProofForumError>;
+    fn check_permissions(
+        &self,
+        server_id: &str,
+        forum_id: &str,
+    ) -> Result<PermissionReport, ProofForumError>;
+}
+
+/// Builds the OAuth URL shown by the setup wizard.
+pub fn bot_invite_url(application_id: &str) -> String {
+    format!(
+        "https://discord.com/oauth2/authorize?client_id={application_id}&scope=bot&permissions={PRODUCTION_BOT_PERMISSIONS}"
+    )
+}
+
 /// `https://discord.com/channels/<server>/<post>`: opens a Customer Post in
 /// the browser or the Discord app.
 pub fn discord_post_url(server_id: &str, post: &CustomerPostId) -> String {

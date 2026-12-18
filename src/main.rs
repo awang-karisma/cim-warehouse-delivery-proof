@@ -17,7 +17,9 @@ mod heic_only;
 mod i18n;
 mod paths;
 mod preferences;
+mod setup;
 mod shell;
+mod start_on_boot;
 mod upload_now_view;
 
 use std::process::ExitCode;

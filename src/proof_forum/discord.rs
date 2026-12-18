@@ -25,8 +25,9 @@ use sha2::{Digest, Sha256};
 use ureq::http::{Method, Request};
 
 use super::{
-    AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
-    PhotoAttachment, PostedMessage, ProofForum, ProofForumError, discord_post_url,
+    AttachmentId, BotIdentity, CustomerPost, CustomerPostId, DiscordCategory, DiscordServer,
+    FetchedAttachment, FetchedMessage, MessageId, PermissionReport, PhotoAttachment, PostedMessage,
+    ProofForum, ProofForumCandidate, ProofForumError, SetupForum, discord_post_url,
 };
 
 const API_BASE: &str = "https://discord.com/api/v10";
@@ -407,6 +408,13 @@ fn array(value: &Value, field: &str) -> Result<Vec<Value>, ProofForumError> {
         .ok_or_else(|| ProofForumError::Unexpected(format!("response without `{field}`")))
 }
 
+fn array_value(value: &Value) -> Result<Vec<Value>, ProofForumError> {
+    value
+        .as_array()
+        .cloned()
+        .ok_or_else(|| ProofForumError::Unexpected("response was not an array".into()))
+}
+
 fn content_type(file_name: &str) -> &'static str {
     let lower = file_name.to_ascii_lowercase();
     if lower.ends_with(".png") {
@@ -450,6 +458,166 @@ fn multipart(payload: &Value, photos: &[PhotoAttachment]) -> Body {
     }
     bytes.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     Body::Multipart { boundary, bytes }
+}
+
+impl SetupForum for DiscordProofForum {
+    fn bot_identity(&self) -> Result<BotIdentity, ProofForumError> {
+        let user = self.send(Method::GET, "/users/@me", Body::Empty)?;
+        let user_id = string_field(&user, "id")?;
+        // A Discord bot user's id is the application id used in its invite URL.
+        Ok(BotIdentity {
+            application_id: user_id.clone(),
+            user_id,
+            public: true,
+        })
+    }
+
+    fn list_servers(&self) -> Result<Vec<DiscordServer>, ProofForumError> {
+        let value = self.send(Method::GET, "/users/@me/guilds", Body::Empty)?;
+        array_value(&value)?
+            .iter()
+            .map(|server| {
+                Ok(DiscordServer {
+                    id: string_field(server, "id")?,
+                    name: string_field(server, "name")?,
+                })
+            })
+            .collect::<Result<_, ProofForumError>>()
+    }
+
+    fn list_categories(&self, server_id: &str) -> Result<Vec<DiscordCategory>, ProofForumError> {
+        let value = self.send(
+            Method::GET,
+            &format!("/guilds/{server_id}/channels"),
+            Body::Empty,
+        )?;
+        array_value(&value)?
+            .iter()
+            .filter(|channel| channel["type"].as_i64() == Some(4))
+            .map(|channel| {
+                Ok(DiscordCategory {
+                    id: string_field(channel, "id")?,
+                    name: string_field(channel, "name")?,
+                })
+            })
+            .collect::<Result<_, ProofForumError>>()
+    }
+
+    fn list_proof_forums(
+        &self,
+        server_id: &str,
+        category_id: Option<&str>,
+    ) -> Result<Vec<ProofForumCandidate>, ProofForumError> {
+        let value = self.send(
+            Method::GET,
+            &format!("/guilds/{server_id}/channels"),
+            Body::Empty,
+        )?;
+        array_value(&value)?
+            .iter()
+            .filter(|channel| {
+                channel["type"].as_i64() == Some(15)
+                    && category_id.is_none_or(|id| channel["parent_id"].as_str() == Some(id))
+            })
+            .map(|channel| {
+                Ok(ProofForumCandidate {
+                    id: string_field(channel, "id")?,
+                    name: string_field(channel, "name")?,
+                    category_id: channel["parent_id"].as_str().map(str::to_owned),
+                })
+            })
+            .collect::<Result<_, ProofForumError>>()
+    }
+
+    fn check_permissions(
+        &self,
+        server_id: &str,
+        forum_id: &str,
+    ) -> Result<PermissionReport, ProofForumError> {
+        let me = self.send(Method::GET, "/users/@me", Body::Empty)?;
+        let bot_id = string_field(&me, "id")?;
+        let member = self.send(
+            Method::GET,
+            &format!("/guilds/{server_id}/members/{bot_id}"),
+            Body::Empty,
+        )?;
+        let roles = self.send(
+            Method::GET,
+            &format!("/guilds/{server_id}/roles"),
+            Body::Empty,
+        )?;
+        let channel = self.send(Method::GET, &format!("/channels/{forum_id}"), Body::Empty)?;
+        let everyone = roles
+            .as_array()
+            .and_then(|roles| {
+                roles
+                    .iter()
+                    .find(|role| role["id"].as_str() == Some(server_id))
+            })
+            .and_then(|role| role["permissions"].as_str())
+            .and_then(|bits| bits.parse::<u64>().ok())
+            .unwrap_or_default();
+        let mut permissions = everyone;
+        let role_ids: std::collections::HashSet<_> = member["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|role| role.as_str())
+            .collect();
+        for role in roles.as_array().into_iter().flatten() {
+            if role_ids.contains(role["id"].as_str().unwrap_or_default()) {
+                permissions |= role["permissions"]
+                    .as_str()
+                    .and_then(|bits| bits.parse::<u64>().ok())
+                    .unwrap_or_default();
+            }
+        }
+        const ADMINISTRATOR: u64 = 1 << 3;
+        if permissions & ADMINISTRATOR != 0 {
+            return Ok(PermissionReport {
+                missing: Vec::new(),
+            });
+        }
+        let mut allow = 0u64;
+        let mut deny = 0u64;
+        for overwrite in channel["permission_overwrites"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let id = overwrite["id"].as_str().unwrap_or_default();
+            let kind = overwrite["type"].as_i64().unwrap_or_default();
+            let applies = (kind == 0 && (id == server_id || role_ids.contains(id)))
+                || (kind == 1 && id == bot_id);
+            if !applies {
+                continue;
+            }
+            deny |= overwrite["deny"]
+                .as_str()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or_default();
+            allow |= overwrite["allow"]
+                .as_str()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or_default();
+        }
+        permissions = (permissions & !deny) | allow;
+        let required = [
+            ("View Channel", 1u64 << 10),
+            ("Send Messages", 1u64 << 11),
+            ("Attach Files", 1u64 << 15),
+            ("Read Message History", 1u64 << 16),
+            ("Create Public Threads", 1u64 << 35),
+            ("Send Messages in Threads", 1u64 << 38),
+        ];
+        Ok(PermissionReport {
+            missing: required
+                .into_iter()
+                .filter(|(_, bit)| permissions & bit == 0)
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        })
+    }
 }
 
 impl ProofForum for DiscordProofForum {

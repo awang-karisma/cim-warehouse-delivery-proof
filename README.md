@@ -62,22 +62,28 @@ Release assets are named `warehouse-delivery-proof-<os>-<arch>-<version>`: `ware
 
 3. For protected branches or required checks, add the Actions secret `REPOSITORY_PUSH_ACCESS`: a fine-grained token limited to this repository with **Contents** and **Pull requests** read/write (plus **Workflows** write if a backmerge carries workflow changes), allowed to push release commits to both branches and create `v*` tags. Without it the built-in `GITHUB_TOKEN` works on unprotected branches once **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** is enabled; its pushes do not start new workflow runs.
 
-## Uploading (temporary setup until the setup wizard)
+## Uploading
 
-Until ticket 09's wizard exists, the app reads its settings from `settings.json` in its config folder (`~/.config/warehouse-delivery-proof/` on Linux, `%APPDATA%\warehouse-delivery-proof\` on Windows) and the bot token from the `BUKTI_KIRIM_DISCORD_TOKEN` environment variable:
+On first launch, the setup wizard chooses the language and Proof Folder,
+checks the Discord bot token, invites the bot, selects the server/category/
+Proof Forum, and configures start-on-boot. It reopens whenever settings are
+incomplete. The token is stored in the operating system credential store and
+is never written to `settings.json`, the Proof Folder, or the log. The JSON
+settings file contains only the selected destinations and non-secret options.
 
-```json
-{
-  "proof_folder": "C:\\Users\\Kantor\\Bukti Kirim",
-  "server_id": "123456789012345678",
-  "proof_forum_id": "234567890123456789",
-  "time_zone": "Asia/Makassar"
-}
-```
+"Upload now" uploads the JPEG, PNG and HEIC/HEIF Proof Photos of every
+`<Customer>/<YYYY-MM-DD>/` Delivery Folder into the Customer Post titled with
+the Customer's name, labelled with the Indonesian Delivery Date. What was
+uploaded is recorded in `upload-ledger.json` in the app's data folder, so
+nothing goes up twice.
 
-`time_zone` is optional (default: the computer's own). "Upload now" uploads the JPEG, PNG and HEIC/HEIF Proof Photos of every `<Customer>/<YYYY-MM-DD>/` Delivery Folder into the Customer Post titled with the Customer's name, labelled with the Indonesian Delivery Date. What was uploaded is recorded in `upload-ledger.json` in the app's data folder, so nothing goes up twice.
-
-A photo counts as uploaded only once Discord has confirmed its message; when a pass fails partway, every photo not yet confirmed stays Pending and the next pass picks it up. The Discord adapter waits out rate limits (429 `retry_after`, and an empty bucket's `X-RateLimit-Reset-After` before the next request) and retries network errors and 5xx answers with doubling backoff (1, 2, 4, 8 s) before giving up for that pass. A rejected token (401), a missing permission (403) and a missing Proof Forum (404) are never retried: they stop the pass and stay at the top of the window and in the tray tooltip, in the active language, until a pass succeeds.
+A photo counts as uploaded only once Discord has confirmed its message; when a
+pass fails partway, every photo not yet confirmed stays Pending and the next
+pass picks it up. The Discord adapter waits out rate limits and retries network
+errors and 5xx answers before giving up for that pass. A rejected token, a
+missing permission and a missing Proof Forum stop the pass and stay at the top
+of the window and in the tray tooltip, in the active language, until a pass
+succeeds.
 
 ## Log file
 

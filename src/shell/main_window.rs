@@ -4,23 +4,26 @@
 
 use std::sync::Arc;
 
+use super::{I18n, Shell, Translate};
+use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
+use crate::deliveries::table_view::DeliveriesView;
+use crate::i18n::{Language, Message};
+use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use warehouse_delivery_proof::settings::Settings;
 
-use super::{I18n, Shell, Translate};
-use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
-use crate::deliveries::table_view::DeliveriesView;
-use crate::i18n::{Language, Message};
-use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
+pub struct OpenSettings;
 
-pub struct MainWindow {
+impl EventEmitter<OpenSettings> for MainWindow {}
+pub(crate) struct MainWindow {
     upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
 }
@@ -72,6 +75,34 @@ impl MainWindow {
             .child(h_flex().gap_2().children(buttons))
     }
 
+    fn start_on_boot_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = Settings::load(&warehouse_delivery_proof::settings::settings_path())
+            .map(|settings| settings.start_on_boot)
+            .unwrap_or(false);
+        GroupBox::new()
+            .title(Label::new(cx.t("settings-heading")))
+            .child(
+                Button::new("start-on-boot-toggle")
+                    .label(if enabled {
+                        cx.t("settings-start-enabled")
+                    } else {
+                        cx.t("settings-start-disabled")
+                    })
+                    .outline()
+                    .on_click(cx.listener(|_, _, _, _| {
+                        if let Err(error) = toggle_start_on_boot() {
+                            log::error!("could not change start-on-boot: {error}");
+                        }
+                    })),
+            )
+            .child(
+                Button::new("edit-settings")
+                    .label(cx.t("settings-edit"))
+                    .outline()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
+            )
+    }
+
     fn about_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let build_date: SharedString = if BUILD_DATE.is_empty() {
             cx.t("about-build-date-unknown")
@@ -90,6 +121,23 @@ impl MainWindow {
                     .item(cx.t("about-build-date"), build_date, 1),
             )
     }
+}
+
+fn toggle_start_on_boot() -> Result<(), String> {
+    let path = warehouse_delivery_proof::settings::settings_path();
+    let mut settings = Settings::load(&path).map_err(|error| error.to_string())?;
+    settings.start_on_boot = !settings.start_on_boot;
+    crate::start_on_boot::system()?.set_enabled(settings.start_on_boot)?;
+    let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "proof_folder": settings.proof_folder,
+        "server_id": settings.server_id,
+        "category_id": settings.category_id,
+        "proof_forum_id": settings.proof_forum_id,
+        "time_zone": settings.time_zone,
+        "start_on_boot": settings.start_on_boot,
+    }))
+    .map_err(|error| error.to_string())?;
+    std::fs::write(path, bytes).map_err(|error| error.to_string())
 }
 
 impl Render for MainWindow {
@@ -114,6 +162,7 @@ impl Render for MainWindow {
             .child(self.upload_section(cx))
             .child(self.deliveries_section(cx))
             .child(self.language_section(cx))
+            .child(self.start_on_boot_section(cx))
             .child(self.about_section(cx))
     }
 }
