@@ -1,20 +1,18 @@
-//! The upload ledger: what has been uploaded, kept as a small JSON file in
-//! the app's data folder (never in the Proof Folder). A photo is Pending when
-//! its (Customer, Delivery Date, content hash) has no entry, which covers
-//! restarts, renames and duplicate copies. The engine records a photo only
-//! after Discord confirmed its message, so a crash can at worst re-upload.
+//! The upload ledger: what has been uploaded, kept in the app's SQLite
+//! database in the app's data folder (never in the Proof Folder; see
+//! `database`). A photo is Pending when its (Customer, Delivery Date, content
+//! hash) has no entry, which covers restarts, renames and duplicate copies.
+//! The engine records a photo only after Discord confirmed its message, so a
+//! crash can at worst re-upload.
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, OptionalExtension};
 
+use crate::database;
 use crate::proof_forum::{AttachmentId, CustomerPostId, MessageId};
-
-const FORMAT_VERSION: u32 = 1;
 
 /// One uploaded Proof Photo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,102 +25,90 @@ pub struct UploadedPhoto {
     pub local_path: PathBuf,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct LedgerFile {
-    version: u32,
-    /// Customer name → Customer Post id.
-    customer_posts: BTreeMap<String, String>,
-    uploaded_photos: Vec<PhotoEntry>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct PhotoEntry {
-    customer: String,
-    /// `YYYY-MM-DD`.
-    delivery_date: String,
-    /// SHA-256 of the original file, lowercase hex.
-    content_hash: String,
-    message_id: String,
-    attachment_id: String,
-    local_path: PathBuf,
-}
-
 pub struct UploadLedger {
-    path: PathBuf,
-    file: LedgerFile,
+    connection: Connection,
+}
+
+fn io_error(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+    io::Error::other(error)
 }
 
 impl UploadLedger {
-    /// Opens the ledger at `path`; a missing file is an empty ledger.
+    /// Opens the database at `path`, creating and migrating it as needed.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => LedgerFile {
-                version: FORMAT_VERSION,
-                ..LedgerFile::default()
-            },
-            Err(e) => return Err(e),
-        };
-        Ok(Self {
-            path: path.to_owned(),
-            file,
-        })
+        let connection = database::open(path).map_err(io_error)?;
+        Ok(Self { connection })
     }
 
-    pub fn customer_post(&self, customer: &str) -> Option<CustomerPostId> {
-        self.file
-            .customer_posts
-            .get(customer)
-            .cloned()
-            .map(CustomerPostId)
+    pub fn customer_post(&self, customer: &str) -> io::Result<Option<CustomerPostId>> {
+        self.connection
+            .query_row(
+                "SELECT post_id FROM customer_posts WHERE customer = ?1",
+                [customer],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|post| post.map(CustomerPostId))
+            .map_err(io_error)
     }
 
-    /// Remembers the Customer Post of `customer`, and saves.
+    /// Remembers the Customer Post of `customer`.
     pub fn record_customer_post(
         &mut self,
         customer: &str,
         post: &CustomerPostId,
     ) -> io::Result<()> {
-        self.file
-            .customer_posts
-            .insert(customer.to_owned(), post.0.clone());
-        self.save()
+        self.connection
+            .execute(
+                "INSERT INTO customer_posts (customer, post_id) VALUES (?1, ?2)
+                 ON CONFLICT (customer) DO UPDATE SET post_id = excluded.post_id",
+                (customer, &post.0),
+            )
+            .map(drop)
+            .map_err(io_error)
     }
 
-    pub fn is_uploaded(&self, customer: &str, delivery_date: Date, content_hash: &str) -> bool {
-        let date = delivery_date.to_string();
-        self.file.uploaded_photos.iter().any(|p| {
-            p.customer == customer && p.delivery_date == date && p.content_hash == content_hash
-        })
+    pub fn is_uploaded(
+        &self,
+        customer: &str,
+        delivery_date: Date,
+        content_hash: &str,
+    ) -> io::Result<bool> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM uploaded_photos
+                 WHERE customer = ?1 AND delivery_date = ?2 AND content_hash = ?3)",
+                (customer, delivery_date.to_string(), content_hash),
+                |row| row.get(0),
+            )
+            .map_err(io_error)
     }
 
-    /// Records photos Discord has confirmed, and saves.
+    /// Records photos Discord has confirmed, all or none.
     pub fn record_uploaded(&mut self, photos: &[UploadedPhoto]) -> io::Result<()> {
-        self.file
-            .uploaded_photos
-            .extend(photos.iter().map(|p| PhotoEntry {
-                customer: p.customer.clone(),
-                delivery_date: p.delivery_date.to_string(),
-                content_hash: p.content_hash.clone(),
-                message_id: p.message_id.0.clone(),
-                attachment_id: p.attachment_id.0.clone(),
-                local_path: p.local_path.clone(),
-            }));
-        self.save()
-    }
-
-    /// Writes a temporary file and renames it over the ledger, so a crash
-    /// never leaves a half-written ledger.
-    fn save(&self) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+        let transaction = self.connection.transaction().map_err(io_error)?;
+        {
+            let mut insert = transaction
+                .prepare(
+                    "INSERT INTO uploaded_photos
+                     (customer, delivery_date, content_hash, message_id, attachment_id, local_path)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(io_error)?;
+            for p in photos {
+                insert
+                    .execute((
+                        &p.customer,
+                        p.delivery_date.to_string(),
+                        &p.content_hash,
+                        &p.message_id.0,
+                        &p.attachment_id.0,
+                        p.local_path.to_string_lossy(),
+                    ))
+                    .map_err(io_error)?;
+            }
         }
-        let bytes = serde_json::to_vec_pretty(&self.file).map_err(io::Error::other)?;
-        let mut temporary = self.path.clone().into_os_string();
-        temporary.push(".tmp");
-        fs::write(&temporary, bytes)?;
-        fs::rename(&temporary, &self.path)
+        transaction.commit().map_err(io_error)
     }
 }
 
@@ -130,6 +116,7 @@ impl UploadLedger {
 mod tests {
     use super::*;
     use jiff::civil::date;
+    use std::fs;
 
     fn photo(hash: &str) -> UploadedPhoto {
         UploadedPhoto {
@@ -145,7 +132,7 @@ mod tests {
     #[test]
     fn survives_reopening() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/upload-ledger.json");
+        let path = dir.path().join("nested/ledger.sqlite3");
         let mut ledger = UploadLedger::open(&path).unwrap();
         ledger
             .record_customer_post("Puskesmas Ubung", &CustomerPostId("10".into()))
@@ -154,20 +141,36 @@ mod tests {
 
         let reopened = UploadLedger::open(&path).unwrap();
         assert_eq!(
-            reopened.customer_post("Puskesmas Ubung"),
+            reopened.customer_post("Puskesmas Ubung").unwrap(),
             Some(CustomerPostId("10".into()))
         );
-        assert!(reopened.is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abc"));
-        assert!(!reopened.is_uploaded("Puskesmas Ubung", date(2026, 12, 18), "abc"));
-        assert!(!reopened.is_uploaded("RS Sanglah", date(2026, 12, 17), "abc"));
-        assert!(!reopened.is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abd"));
+        assert!(
+            reopened
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abc")
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 18), "abc")
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .is_uploaded("RS Sanglah", date(2026, 12, 17), "abc")
+                .unwrap()
+        );
+        assert!(
+            !reopened
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abd")
+                .unwrap()
+        );
     }
 
     #[test]
     fn a_corrupt_ledger_is_an_error_not_an_empty_ledger() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("upload-ledger.json");
-        fs::write(&path, b"{ not json").unwrap();
+        let path = dir.path().join("ledger.sqlite3");
+        fs::write(&path, b"{ not a database").unwrap();
         assert!(UploadLedger::open(&path).is_err());
     }
 }

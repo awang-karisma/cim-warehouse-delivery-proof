@@ -64,7 +64,7 @@ fn passes_uploads_and_errors_are_logged_in_english_without_the_token() {
         UploadEngine::new(
             proof_folder.path(),
             forum,
-            data_folder.path().join("upload-ledger.json"),
+            data_folder.path().join("warehouse-delivery-proof.sqlite3"),
             Arc::new(FixedClock(date(2026, 12, 18))),
         )
     };

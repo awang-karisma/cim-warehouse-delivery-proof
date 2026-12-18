@@ -168,7 +168,7 @@ pub struct DeliveryScan {
 pub struct UploadEngine {
     proof_folder: PathBuf,
     forum: Arc<dyn ProofForum>,
-    ledger_path: PathBuf,
+    database_path: PathBuf,
     clock: Arc<dyn Clock>,
     /// Only one pass runs at a time.
     pass: Mutex<()>,
@@ -184,13 +184,13 @@ impl UploadEngine {
     pub fn new(
         proof_folder: impl Into<PathBuf>,
         forum: Arc<dyn ProofForum>,
-        ledger_path: impl Into<PathBuf>,
+        database_path: impl Into<PathBuf>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             proof_folder: proof_folder.into(),
             forum,
-            ledger_path: ledger_path.into(),
+            database_path: database_path.into(),
             clock,
             pass: Mutex::new(()),
         }
@@ -205,7 +205,10 @@ impl UploadEngine {
         for folder in folder_scan.deliveries {
             let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
             for photo in hash_photos(&folder)? {
-                if ledger.is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash) {
+                if ledger
+                    .is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash)
+                    .map_err(|e| self.ledger_error(&e))?
+                {
                     uploaded_photos.push(photo.path);
                 } else {
                     pending_photos.push(photo.path);
@@ -213,6 +216,7 @@ impl UploadEngine {
             }
             let customer_post_url = ledger
                 .customer_post(&folder.customer)
+                .map_err(|e| self.ledger_error(&e))?
                 .filter(|_| !uploaded_photos.is_empty())
                 .map(|post| self.forum.customer_post_url(&post));
             deliveries.push(DeliveryScan {
@@ -281,11 +285,9 @@ impl UploadEngine {
             for photo in hash_photos(&folder)? {
                 let already_pending = pending.iter().any(|p| p.content_hash == photo.content_hash);
                 if !already_pending
-                    && !ledger.is_uploaded(
-                        &folder.customer,
-                        folder.delivery_date,
-                        &photo.content_hash,
-                    )
+                    && !ledger
+                        .is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash)
+                        .map_err(|e| self.ledger_error(&e))?
                 {
                     pending.push(photo);
                 }
@@ -372,7 +374,10 @@ impl UploadEngine {
         ledger: &mut UploadLedger,
         posts: &mut Option<Vec<CustomerPost>>,
     ) -> Result<CustomerPostId, EngineError> {
-        if let Some(post) = ledger.customer_post(customer) {
+        if let Some(post) = ledger
+            .customer_post(customer)
+            .map_err(|e| self.ledger_error(&e))?
+        {
             return Ok(post);
         }
         if posts.is_none() {
@@ -444,11 +449,11 @@ impl UploadEngine {
     }
 
     fn open_ledger(&self) -> Result<UploadLedger, EngineError> {
-        UploadLedger::open(&self.ledger_path).map_err(|e| self.ledger_error(&e))
+        UploadLedger::open(&self.database_path).map_err(|e| self.ledger_error(&e))
     }
 
     fn ledger_error(&self, error: &io::Error) -> EngineError {
-        EngineError::io(keys::ERROR_LEDGER, &self.ledger_path, error)
+        EngineError::io(keys::ERROR_LEDGER, &self.database_path, error)
     }
 }
 

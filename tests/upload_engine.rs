@@ -31,7 +31,9 @@ impl World {
     }
 
     fn ledger_path(&self) -> PathBuf {
-        self.data_folder.path().join("upload-ledger.json")
+        self.data_folder
+            .path()
+            .join("warehouse-delivery-proof.sqlite3")
     }
 
     /// A fresh engine over the same folders: a new one per call is an app restart.

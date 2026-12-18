@@ -58,12 +58,13 @@ pub fn settings_path() -> PathBuf {
         .join("settings.json")
 }
 
-/// `<data folder>/warehouse-delivery-proof/upload-ledger.json`, never in the Proof Folder.
-pub fn ledger_path() -> PathBuf {
+/// `<data folder>/warehouse-delivery-proof/warehouse-delivery-proof.sqlite3`,
+/// never in the Proof Folder. Holds the upload ledger (see `database`).
+pub fn database_path() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_default()
         .join(APP_FOLDER)
-        .join("upload-ledger.json")
+        .join(crate::database::FILE_NAME)
 }
 
 impl Settings {
@@ -137,7 +138,7 @@ pub fn upload_engine() -> Result<UploadEngine, EngineError> {
     Ok(UploadEngine::new(
         settings.proof_folder.clone(),
         Arc::new(forum),
-        ledger_path(),
+        database_path(),
         Arc::new(SystemClock::new(settings.time_zone(&path)?)),
     ))
 }

@@ -1,0 +1,4 @@
+# Migrations shipped in a release from `main`, with the SHA-256 of their text
+# (carriage returns removed). Never edit a migration listed here: add a new one.
+# `scripts/release-migrations.sh` appends the unreleased ones; run it on `dev`
+# right before merging into `main`.

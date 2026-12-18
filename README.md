@@ -74,8 +74,9 @@ settings file contains only the selected destinations and non-secret options.
 "Upload now" uploads the JPEG, PNG and HEIC/HEIF Proof Photos of every
 `<Customer>/<YYYY-MM-DD>/` Delivery Folder into the Customer Post titled with
 the Customer's name, labelled with the Indonesian Delivery Date. What was
-uploaded is recorded in `upload-ledger.json` in the app's data folder, so
-nothing goes up twice.
+uploaded is recorded in the app's SQLite database,
+`warehouse-delivery-proof.sqlite3` in the app's data folder, so nothing goes
+up twice.
 
 A photo counts as uploaded only once Discord has confirmed its message; when a
 pass fails partway, every photo not yet confirmed stays Pending and the next
@@ -84,6 +85,27 @@ errors and 5xx answers before giving up for that pass. A rejected token, a
 missing permission and a missing Proof Forum stop the pass and stay at the top
 of the window and in the tray tooltip, in the active language, until a pass
 succeeds.
+
+## Database and migrations
+
+The app's local state lives in one SQLite database,
+`warehouse-delivery-proof.sqlite3` in the app's data folder (`~/.local/share/warehouse-delivery-proof/`
+on Linux, `%APPDATA%\warehouse-delivery-proof\` on Windows). See ADR 0004.
+
+- **Change the schema only with a migration:** add `migrations/NNNN_<slug>.sql`
+  (next number) and list it in `MIGRATIONS` in `src/database.rs`. Opening the
+  database applies the missing migrations in one transaction.
+- **The app never deletes the database.** It refuses to open one whose applied
+  migration has changed, or one from a newer app, and reports it as an upload
+  record error.
+- **During development** an unreleased migration may be edited. Afterwards,
+  delete your own database by hand with `scripts/reset-dev-database.sh`
+  (this loses your local ledger: already-uploaded photos go up again).
+- **Before merging `dev` into `main`,** run `scripts/release-migrations.sh` on
+  `dev` and commit `migrations/released.txt`. Released migrations are frozen:
+  a test fails if one changes, and CI refuses a PR or push to `main` while a
+  migration is unreleased. A later schema change on `dev` needs a new migration,
+  which the next stable release applies to staff databases.
 
 ## Log file
 

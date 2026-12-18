@@ -44,6 +44,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Migrations are released (main)
+        # A stable release freezes its database migrations (migrations/released.txt);
+        # run scripts/release-migrations.sh on dev before merging into main.
+        if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
+        env:
+          BUKTI_KIRIM_REQUIRE_RELEASED_MIGRATIONS: '1'
+        run: cargo test --locked --lib database::tests::every_migration_is_released_before_main
 
   plan:
     name: Plan release

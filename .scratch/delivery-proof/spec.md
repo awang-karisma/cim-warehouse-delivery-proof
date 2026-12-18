@@ -134,7 +134,7 @@ Discord is the archive (ADR 0002). The app only uploads. It never pulls photos d
   - EXIF orientation is applied before encoding.
   - Any photo over Discord's per-file limit is downscaled and re-encoded until it fits.
   - Crate versions are pinned exactly as in the spike findings (GPUI Kit 1.0.0, `libheif-rs` 3.0.0, `tray-icon` 0.28.0 with `ksni`, `image` 0.25).
-- **Upload ledger.** A small local store in the app's data folder, not in the Proof Folder.
+- **Upload ledger.** Tables in the app's SQLite database in the app's data folder, not in the Proof Folder. The schema changes only through migrations, frozen at each stable release (ADR 0004).
   - Per Customer it records the Customer Post id. Per uploaded photo it records the Customer, the Delivery Date, the content hash of the original file, the message id, the attachment id and the local path.
   - A photo is Pending when its (Customer, Delivery Date, content hash) has no entry, which handles restarts, renames and duplicate copies.
   - Ledger writes happen only after Discord confirms the message, so a crash can at worst re-upload, never lose.
