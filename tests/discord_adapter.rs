@@ -13,7 +13,7 @@ use warehouse_delivery_proof::proof_forum::discord::{
     DiscordProofForum, HttpRequest, HttpResponse, Transport,
 };
 use warehouse_delivery_proof::proof_forum::{
-    CustomerPostId, MessageId, PhotoAttachment, ProofForum, ProofForumError,
+    CustomerPostId, MessageId, PhotoAttachment, ProofForum, ProofForumError, SetupForum,
 };
 
 const TOKEN: &str = "MTIzNDU2Nzg5MDEyMzQ1Njc4.GabcDE.not-a-real-token-but-shaped-like-one";
@@ -324,4 +324,141 @@ fn the_token_is_sent_but_never_shown() {
     ] {
         assert!(!shown.contains(TOKEN), "token leaked: {shown}");
     }
+}
+
+// ------------------------------------------------------ permission overwrites
+//
+// `check_permissions` asks for the bot (`/users/@me`), its server member, the
+// server's roles and the Proof Forum channel, in that order. These answers
+// follow Discord's documented shapes; ids are made up.
+
+const SERVER: &str = "1300000000000000000";
+const FORUM: &str = "1300000000000000009";
+const BOT: &str = "1300000000000000100";
+const BOT_ROLE: &str = "1300000000000000200";
+const OTHER_ROLE: &str = "1300000000000000201";
+
+const VIEW_CHANNEL: u64 = 1 << 10;
+const SEND_MESSAGES: u64 = 1 << 11;
+const ATTACH_FILES: u64 = 1 << 15;
+const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
+const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
+const ALL_NEEDED: u64 = VIEW_CHANNEL
+    | SEND_MESSAGES
+    | ATTACH_FILES
+    | READ_MESSAGE_HISTORY
+    | CREATE_PUBLIC_THREADS
+    | SEND_MESSAGES_IN_THREADS;
+const ADMINISTRATOR: u64 = 1 << 3;
+
+fn json_response(body: serde_json::Value) -> Result<HttpResponse, String> {
+    Ok(HttpResponse {
+        status: 200,
+        headers: vec![("content-type".into(), "application/json".into())],
+        body: body.to_string().into_bytes(),
+    })
+}
+
+/// `everyone` and `bot_role` are the server-wide role permissions; the bot
+/// holds `BOT_ROLE` only. `overwrites` are `(id, type, allow, deny)`, type 0
+/// for a role and 1 for a member.
+fn permissions_with(
+    everyone: u64,
+    bot_role: u64,
+    overwrites: &[(&str, u8, u64, u64)],
+) -> warehouse_delivery_proof::proof_forum::PermissionReport {
+    let overwrites: Vec<_> = overwrites
+        .iter()
+        .map(|(id, kind, allow, deny)| {
+            serde_json::json!({
+                "id": id, "type": kind,
+                "allow": allow.to_string(), "deny": deny.to_string(),
+            })
+        })
+        .collect();
+    let setup = Setup::new(vec![
+        json_response(serde_json::json!({"id": BOT, "username": "bukti-kirim", "bot": true})),
+        json_response(serde_json::json!({"user": {"id": BOT}, "roles": [BOT_ROLE]})),
+        json_response(serde_json::json!([
+            {"id": SERVER, "name": "@everyone", "permissions": everyone.to_string()},
+            {"id": BOT_ROLE, "name": "Bukti Kirim", "permissions": bot_role.to_string()},
+            {"id": OTHER_ROLE, "name": "Staff", "permissions": ALL_NEEDED.to_string()},
+        ])),
+        json_response(serde_json::json!({
+            "id": FORUM, "type": 15, "guild_id": SERVER,
+            "permission_overwrites": overwrites,
+        })),
+    ]);
+    setup.forum.check_permissions(SERVER, FORUM).unwrap()
+}
+
+#[test]
+fn server_wide_role_permissions_are_sufficient_without_overwrites() {
+    assert!(permissions_with(0, ALL_NEEDED, &[]).sufficient());
+}
+
+#[test]
+fn a_missing_server_permission_is_reported_by_name() {
+    let report = permissions_with(0, ALL_NEEDED & !ATTACH_FILES, &[]);
+
+    assert_eq!(report.missing, vec!["Attach Files".to_owned()]);
+}
+
+#[test]
+fn the_bots_own_overwrite_denies_what_everyone_allows() {
+    let report = permissions_with(
+        0,
+        ALL_NEEDED,
+        &[(SERVER, 0, SEND_MESSAGES, 0), (BOT, 1, 0, SEND_MESSAGES)],
+    );
+
+    assert_eq!(report.missing, vec!["Send Messages".to_owned()]);
+}
+
+#[test]
+fn a_role_overwrite_denies_what_the_everyone_overwrite_allows() {
+    let report = permissions_with(
+        0,
+        ALL_NEEDED,
+        &[(SERVER, 0, ATTACH_FILES, 0), (BOT_ROLE, 0, 0, ATTACH_FILES)],
+    );
+
+    assert_eq!(report.missing, vec!["Attach Files".to_owned()]);
+}
+
+#[test]
+fn a_role_overwrite_allows_what_the_everyone_overwrite_denies() {
+    let report = permissions_with(
+        0,
+        ALL_NEEDED,
+        &[(SERVER, 0, 0, VIEW_CHANNEL), (BOT_ROLE, 0, VIEW_CHANNEL, 0)],
+    );
+
+    assert!(report.sufficient(), "{:?}", report.missing);
+}
+
+#[test]
+fn the_bots_own_overwrite_allows_what_its_role_overwrite_denies() {
+    let report = permissions_with(
+        0,
+        ALL_NEEDED,
+        &[(BOT_ROLE, 0, 0, SEND_MESSAGES), (BOT, 1, SEND_MESSAGES, 0)],
+    );
+
+    assert!(report.sufficient(), "{:?}", report.missing);
+}
+
+#[test]
+fn overwrites_for_roles_the_bot_lacks_are_ignored() {
+    let report = permissions_with(0, ALL_NEEDED, &[(OTHER_ROLE, 0, 0, ALL_NEEDED)]);
+
+    assert!(report.sufficient(), "{:?}", report.missing);
+}
+
+#[test]
+fn an_administrator_ignores_overwrites() {
+    let report = permissions_with(ADMINISTRATOR, 0, &[(SERVER, 0, 0, ALL_NEEDED)]);
+
+    assert!(report.sufficient(), "{:?}", report.missing);
 }

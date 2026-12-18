@@ -578,30 +578,39 @@ impl SetupForum for DiscordProofForum {
                 missing: Vec::new(),
             });
         }
-        let mut allow = 0u64;
-        let mut deny = 0u64;
-        for overwrite in channel["permission_overwrites"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let id = overwrite["id"].as_str().unwrap_or_default();
-            let kind = overwrite["type"].as_i64().unwrap_or_default();
-            let applies = (kind == 0 && (id == server_id || role_ids.contains(id)))
-                || (kind == 1 && id == bot_id);
-            if !applies {
-                continue;
+        // Discord applies channel overwrites in three layers, each removing its
+        // denies before adding its allows: the @everyone overwrite (role id =
+        // server id), then every overwrite for the bot's roles combined, then
+        // the overwrite for the bot itself. A later layer wins over an
+        // earlier one.
+        let overwrites = channel["permission_overwrites"].as_array();
+        let layer = |applies: &dyn Fn(i64, &str) -> bool| {
+            let (mut allow, mut deny) = (0u64, 0u64);
+            for overwrite in overwrites.into_iter().flatten() {
+                let id = overwrite["id"].as_str().unwrap_or_default();
+                let kind = overwrite["type"].as_i64().unwrap_or_default();
+                if applies(kind, id) {
+                    let bits = |key: &str| {
+                        overwrite[key]
+                            .as_str()
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .unwrap_or_default()
+                    };
+                    allow |= bits("allow");
+                    deny |= bits("deny");
+                }
             }
-            deny |= overwrite["deny"]
-                .as_str()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or_default();
-            allow |= overwrite["allow"]
-                .as_str()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or_default();
+            (allow, deny)
+        };
+        const ROLE: i64 = 0;
+        const MEMBER: i64 = 1;
+        for (allow, deny) in [
+            layer(&|kind, id| kind == ROLE && id == server_id),
+            layer(&|kind, id| kind == ROLE && id != server_id && role_ids.contains(id)),
+            layer(&|kind, id| kind == MEMBER && id == bot_id),
+        ] {
+            permissions = (permissions & !deny) | allow;
         }
-        permissions = (permissions & !deny) | allow;
         let required = [
             ("View Channel", 1u64 << 10),
             ("Send Messages", 1u64 << 11),

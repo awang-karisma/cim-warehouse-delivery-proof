@@ -25,9 +25,6 @@ use crate::notice::{Notice, keys};
 use crate::proof_forum::discord::DiscordProofForum;
 use crate::upload_engine::{EngineError, UploadEngine};
 
-/// The environment variable holding the bot token.
-pub const BOT_TOKEN_VARIABLE: &str = "BUKTI_KIRIM_DISCORD_TOKEN";
-
 /// The app's folder name inside the OS config and data folders.
 const APP_FOLDER: &str = env!("CARGO_PKG_NAME");
 

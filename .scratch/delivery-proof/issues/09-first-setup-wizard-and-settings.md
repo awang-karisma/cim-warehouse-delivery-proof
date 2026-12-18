@@ -12,7 +12,7 @@ The bot token is stored in the OS credential store. A settings screen lets staff
 
 **Blocked by:** 01, 03
 
-**Status:** ready-for-human
+**Status:** done
 
 - [x] The wizard opens on first launch, or whenever settings are incomplete, and the upload pass doesn't run until setup is complete
 - [x] The language step comes first and switches the wizard's language immediately
@@ -31,7 +31,7 @@ The bot token is stored in the OS credential store. A settings screen lets staff
 - [x] The settings screen edits every wizard choice; changing the token or the Proof Forum re-runs the relevant checks
 - [x] The main window exposes a start-on-boot toggle that persists the choice and unregisters autostart when disabled
 - [x] The temporary config file and environment token from 03 are removed
-- [ ] Live setup test on the test server, skipped without credentials: the prepared category and Proof Forum are found, permissions are reported sufficient, and a wrong token is rejected, and the invite link carries the expected application id and permissions
+- [x] Live setup test on the test server, skipped without credentials: the prepared category and Proof Forum are found, permissions are reported sufficient, and a wrong token is rejected, and the invite link carries the expected application id and permissions
 - [x] Every new piece of UI text exists in both the Indonesian and English catalogs
 
 ## Comments
@@ -41,7 +41,7 @@ The bot token is stored in the OS credential store. A settings screen lets staff
 - Remaining: credentialed live setup contract when test credentials are supplied.
 - Follow-up fixes: restore the main window after saving edited settings, reload dependent Discord lists, guard permission responses against changed selections, preserve saved selections and start-on-boot, open the invite automatically, and refresh the boot toggle. `cargo check --all-targets` and `cargo test` passed (127 tests). Credentialed live setup remains unverified.
 - Residual review findings outside this fix: Discord permission overwrite calculation and Windows hidden-file attributes need focused investigation and tests.
-- Landed on `dev` in `e9a0a76` and `18ee77b`. Left for a human: run the live setup test with the test-server credentials from `.env` (see `.env.example`) and tick the last box.
-- **Live run on 2026-12-18:** with the test credentials from `.env`, `tests/setup_contract.rs` passed against the test server (category and Proof Forum found, permissions sufficient, invite link carries the application id and `permissions=309237746688`). The last box stays open: the live test doesn't yet check that a wrong token is rejected.
-- **Bug, permission check:** `DiscordProofForum::check_permissions` merges every applicable channel overwrite into one `deny` and one `allow` set, so any allow wins. Discord applies them in order (`@everyone`, then roles together, then the member), so a member overwrite denying a permission that `@everyone` or a role allows is reported as sufficient when it isn't.
-- **Leftover:** `settings::BOT_TOKEN_VARIABLE` is unused since the token moved to the credential store.
+- Landed on `dev` in `e9a0a76` and `18ee77b`.
+- **Live run on 2026-12-18:** with the test credentials from `.env`, `tests/setup_contract.rs` passed against the test server (category and Proof Forum found, permissions sufficient, invite link carries the application id and `permissions=309237746688`). `setup_rejects_a_wrong_token_as_unauthorized` now covers the wrong token (the test token with a broken signature answers `Unauthorized`); both live setup tests passed, so the last box is ticked.
+- **Bug, permission check:** `DiscordProofForum::check_permissions` merges every applicable channel overwrite into one `deny` and one `allow` set, so any allow wins. Discord applies them in order (`@everyone`, then roles together, then the member), so a member overwrite denying a permission that `@everyone` or a role allows is reported as sufficient when it isn't. **Fixed:** the overwrites are now applied in those three layers, each removing its denies before adding its allows. `tests/discord_adapter.rs` covers each layer against Discord-shaped answers.
+- **Removed:** the unused `settings::BOT_TOKEN_VARIABLE`, left over from the temporary environment token.
