@@ -536,28 +536,31 @@ impl SetupView {
             cx.notify();
             return;
         }
-        let path = settings::settings_path();
+        let (time_zone, photo_intake) = load_existing_settings()
+            .map(|settings| (settings.time_zone, settings.photo_intake))
+            .unwrap_or_default();
+        let settings = Settings {
+            proof_folder: folder,
+            server_id,
+            category_id: self
+                .selected_category
+                .as_ref()
+                .map(|category| category.id.clone()),
+            proof_forum_id: forum_id,
+            time_zone,
+            start_on_boot: self.start_on_boot,
+            photo_intake,
+        };
+        if let Err(notice) = warehouse_delivery_proof::photo_organizer::validate_folders(&settings)
+        {
+            self.status = Some(Message::from(&notice));
+            cx.notify();
+            return;
+        }
         let result = (|| -> Result<(), String> {
-            let existing = load_existing_settings();
             let boot = crate::start_on_boot::system()?;
             boot.set_enabled(self.start_on_boot)?;
-            let settings = Settings {
-                proof_folder: folder,
-                server_id,
-                category_id: self
-                    .selected_category
-                    .as_ref()
-                    .map(|category| category.id.clone()),
-                proof_forum_id: forum_id,
-                time_zone: existing
-                    .as_ref()
-                    .and_then(|settings| settings.time_zone.clone()),
-                start_on_boot: self.start_on_boot,
-                photo_intake: existing
-                    .map(|settings| settings.photo_intake)
-                    .unwrap_or_default(),
-            };
-            settings.save(&path)?;
+            settings.save(&settings::settings_path())?;
             self.store.set(&token)
         })();
         match result {

@@ -1,43 +1,41 @@
 use std::path::PathBuf;
 
 use gpui::PathPromptOptions;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use warehouse_delivery_proof::photo_organizer::{IntakeReview, scan_intake};
+use warehouse_delivery_proof::photo_organizer::{IntakeReview, scan_intake, validate_folders};
 use warehouse_delivery_proof::settings::{PhotoIntakeSettings, Settings, settings_path};
 
 use crate::i18n::Message;
 use crate::shell::Translate;
 
+const PHOTO_ROW_HEIGHT: f32 = 32.;
+
 #[derive(Clone, Copy)]
-enum Folder {
-    Intake,
-    Duplicates,
-    Holding,
+struct Folder {
+    label: &'static str,
+    field: fn(&mut PhotoIntakeSettings) -> &mut Option<PathBuf>,
 }
 
 impl Folder {
-    const ALL: [Self; 3] = [Self::Intake, Self::Duplicates, Self::Holding];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Intake => "intake-folder",
-            Self::Duplicates => "intake-duplicates-folder",
-            Self::Holding => "intake-holding-folder",
-        }
-    }
-
-    fn field(self, folders: &mut PhotoIntakeSettings) -> &mut Option<PathBuf> {
-        match self {
-            Self::Intake => &mut folders.intake_folder,
-            Self::Duplicates => &mut folders.duplicates_folder,
-            Self::Holding => &mut folders.holding_folder,
-        }
-    }
+    const ALL: [Self; 3] = [
+        Self {
+            label: "intake-folder",
+            field: |folders| &mut folders.intake_folder,
+        },
+        Self {
+            label: "intake-duplicates-folder",
+            field: |folders| &mut folders.duplicates_folder,
+        },
+        Self {
+            label: "intake-holding-folder",
+            field: |folders| &mut folders.holding_folder,
+        },
+    ];
 }
 
 pub(crate) struct PhotoOrganizerView {
@@ -71,7 +69,7 @@ impl PhotoOrganizerView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(cx.t(folder.label())),
+            prompt: Some(cx.t(folder.label)),
         });
         cx.spawn(async move |this, cx| {
             let selection = receiver.await;
@@ -102,7 +100,8 @@ impl PhotoOrganizerView {
         let result = (|| {
             let mut settings =
                 Settings::load(&path).map_err(|error| Message::from(error.notice()))?;
-            *folder.field(&mut settings.photo_intake) = selection;
+            *(folder.field)(&mut settings.photo_intake) = selection;
+            validate_folders(&settings).map_err(|notice| Message::from(&notice))?;
             settings
                 .save(&path)
                 .map_err(|detail| Message::new("intake-save-error").arg("detail", detail))?;
@@ -180,21 +179,47 @@ impl PhotoOrganizerView {
                     uniform_list(
                         "intake-photos",
                         count,
-                        cx.processor(|view, range: std::ops::Range<usize>, _, _| {
+                        cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
                             let Some(Ok(review)) = &view.review else {
                                 return Vec::new();
                             };
-                            review.photos[range]
-                                .iter()
-                                .map(|path| {
-                                    h_flex().h(px(26.)).px_2().child(
-                                        div().truncate().child(path.to_string_lossy().into_owned()),
-                                    )
+                            let copy = cx.t("intake-copy-path");
+                            range
+                                .map(|index| {
+                                    let path = SharedString::from(
+                                        review.photos[index].to_string_lossy().into_owned(),
+                                    );
+                                    h_flex()
+                                        .id(index)
+                                        .w_full()
+                                        .h(px(PHOTO_ROW_HEIGHT))
+                                        .px_2()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis_middle()
+                                                .child(path.clone()),
+                                        )
+                                        .child(
+                                            Button::new("intake-copy-path")
+                                                .label(copy.clone())
+                                                .ghost()
+                                                .small()
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(path.to_string()),
+                                                    );
+                                                }),
+                                        )
                                 })
                                 .collect()
                         }),
                     )
-                    .h(px(26. * count.min(8) as f32))
+                    .h(px(PHOTO_ROW_HEIGHT * count.min(8) as f32))
                     .border_1()
                     .border_color(cx.theme().border),
                 )
@@ -210,8 +235,8 @@ impl Render for PhotoOrganizerView {
             .child(Label::new(cx.t("intake-settings-heading")));
         if let Some(config) = &mut self.folders {
             for folder in Folder::ALL {
-                let path = folder.field(config).as_deref();
-                let key = folder.label();
+                let path = (folder.field)(config).as_deref();
+                let key = folder.label;
                 folders = folders.child(
                     v_flex()
                         .gap_1()

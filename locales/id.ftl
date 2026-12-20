@@ -171,8 +171,10 @@ intake-scan = Pindai Folder Foto Masuk
 intake-scanning = Memindai Foto Bukti...
 intake-review-heading = Tinjau foto masuk
 intake-review-empty = Tidak ada Foto Bukti di Folder Foto Masuk.
+intake-copy-path = Salin jalur
 intake-review-count = { $count } Foto Bukti ditemukan
 intake-scan-error = Tidak dapat memindai { $path }: { $detail }
 intake-folder-overlap = Pilih Folder Foto Masuk yang terpisah dari Folder Bukti dan tidak berada di dalam folder keluaran: { $path }
+intake-holding-overlap = Pilih Folder Penampungan Foto di luar Folder Foto Masuk: { $path }
 
 settings-edit = Ubah pengaturan

@@ -103,3 +103,47 @@ fn refuses_to_scan_a_proof_or_output_folder_as_intake() {
     settings.photo_intake.holding_folder = Some(intake);
     assert!(photo_organizer::scan_intake(&settings).is_err());
 }
+
+#[test]
+fn settings_reject_intake_inside_proof_and_holding_inside_intake() {
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    let holding = intake.join("holding");
+    let delivery = temp.path().join("proof/Customer/2026-01-01");
+    fs::create_dir_all(&holding).unwrap();
+    fs::create_dir_all(&delivery).unwrap();
+
+    assert_eq!(
+        photo_organizer::validate_folders(&settings)
+            .unwrap_err()
+            .key,
+        "intake-holding-overlap",
+    );
+    settings.photo_intake.holding_folder = None;
+    assert!(photo_organizer::validate_folders(&settings).is_ok());
+
+    settings.photo_intake.intake_folder = Some(delivery);
+    assert_eq!(
+        photo_organizer::validate_folders(&settings)
+            .unwrap_err()
+            .key,
+        "intake-folder-overlap",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn excludes_managed_output_configured_via_an_alias() {
+    use std::os::unix::fs::symlink;
+
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "active.jpg");
+    file(&intake, "processed/copy.jpg");
+    let alias = temp.path().join("duplicates-alias");
+    symlink(intake.join("processed"), &alias).unwrap();
+    settings.photo_intake.duplicates_folder = Some(alias);
+
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    assert_eq!(review.photos, [PathBuf::from("active.jpg")]);
+}

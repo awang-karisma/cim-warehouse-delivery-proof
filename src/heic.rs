@@ -63,11 +63,15 @@ fn register_libheif_hooks() {
 
 /// Whether a file name has a HEIC or HEIF extension, in any case.
 pub fn is_heic_file_name(file_name: &str) -> bool {
-    file_name.rsplit_once('.').is_some_and(|(_, extension)| {
-        ["heic", "heif"]
-            .iter()
-            .any(|e| extension.eq_ignore_ascii_case(e))
-    })
+    file_name
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| is_heic_extension(extension))
+}
+
+pub(crate) fn is_heic_extension(extension: &str) -> bool {
+    ["heic", "heif"]
+        .iter()
+        .any(|e| extension.eq_ignore_ascii_case(e))
 }
 
 /// Decodes an image file the right way up (see the module docs), detecting the

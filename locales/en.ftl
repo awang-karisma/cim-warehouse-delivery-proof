@@ -189,11 +189,13 @@ intake-scan = Scan Photo Intake Folder
 intake-scanning = Scanning for Proof Photos...
 intake-review-heading = Intake review
 intake-review-empty = No Proof Photos found in the Photo Intake Folder.
+intake-copy-path = Copy path
 intake-review-count = { $count ->
     [one] One Proof Photo found
    *[other] { $count } Proof Photos found
     }
 intake-scan-error = Could not scan { $path }: { $detail }
 intake-folder-overlap = Choose a Photo Intake Folder separate from the Proof Folder and not inside a managed output folder: { $path }
+intake-holding-overlap = Choose a Photo Holding Folder outside the Photo Intake Folder: { $path }
 
 settings-edit = Edit setup

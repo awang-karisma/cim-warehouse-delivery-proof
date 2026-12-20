@@ -196,9 +196,10 @@ pub(crate) fn is_photo(file_name: impl AsRef<OsStr>) -> bool {
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| {
-            ["jpg", "jpeg", "png", "heic", "heif"]
-                .iter()
-                .any(|e| extension.eq_ignore_ascii_case(e))
+            crate::heic::is_heic_extension(extension)
+                || ["jpg", "jpeg", "png"]
+                    .iter()
+                    .any(|e| extension.eq_ignore_ascii_case(e))
         })
 }
 
