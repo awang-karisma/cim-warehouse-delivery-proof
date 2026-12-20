@@ -44,6 +44,19 @@ pub struct Settings {
     pub time_zone: Option<String>,
     #[serde(default = "default_start_on_boot")]
     pub start_on_boot: bool,
+    #[serde(default)]
+    pub photo_intake: PhotoIntakeSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PhotoIntakeSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intake_folder: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicates_folder: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holding_folder: Option<PathBuf>,
 }
 
 fn default_start_on_boot() -> bool {
@@ -169,6 +182,7 @@ mod tests {
                 proof_forum_id: "2".into(),
                 time_zone: Some("Asia/Makassar".into()),
                 start_on_boot: true,
+                photo_intake: PhotoIntakeSettings::default(),
             }
         );
     }

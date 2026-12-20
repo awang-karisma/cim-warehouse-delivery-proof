@@ -171,7 +171,29 @@ setup-category-label = Category
 setup-forum-label = Proof Forum
 setup-start-enabled = Start with computer: On
 setup-start-disabled = Start with computer: Off
-settings-heading = Settings
 settings-start-enabled = Start with computer: On
 settings-start-disabled = Start with computer: Off
+settings-heading = Settings
+
+intake-heading = Photo Intake Organizer
+intake-settings-heading = Organizer folders
+intake-folder = Photo Intake Folder
+intake-duplicates-folder = Duplicates folder
+intake-holding-folder = Photo Holding Folder
+intake-folder-unset = Not configured
+intake-folder-choose = Choose folder
+intake-folder-clear = Clear folder
+intake-picker-error = Could not open the folder picker: { $detail }
+intake-save-error = Could not save organizer folders: { $detail }
+intake-scan = Scan Photo Intake Folder
+intake-scanning = Scanning for Proof Photos...
+intake-review-heading = Intake review
+intake-review-empty = No Proof Photos found in the Photo Intake Folder.
+intake-review-count = { $count ->
+    [one] One Proof Photo found
+   *[other] { $count } Proof Photos found
+    }
+intake-scan-error = Could not scan { $path }: { $detail }
+intake-folder-overlap = Choose a Photo Intake Folder separate from the Proof Folder and not inside a managed output folder: { $path }
+
 settings-edit = Edit setup

@@ -16,6 +16,7 @@ mod deliveries;
 mod heic_only;
 mod i18n;
 mod paths;
+mod photo_organizer_view;
 mod preferences;
 mod setup;
 mod shell;

@@ -8,6 +8,7 @@ use super::{I18n, Shell, Translate};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
 use crate::deliveries::table_view::DeliveriesView;
 use crate::i18n::{Language, Message};
+use crate::photo_organizer_view::PhotoOrganizerView;
 use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
@@ -26,6 +27,7 @@ impl EventEmitter<OpenSettings> for MainWindow {}
 pub(crate) struct MainWindow {
     upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
+    photo_organizer: Entity<PhotoOrganizerView>,
 }
 
 impl MainWindow {
@@ -46,6 +48,7 @@ impl MainWindow {
         Self {
             upload_now,
             deliveries,
+            photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
         }
     }
 
@@ -153,6 +156,7 @@ impl Render for MainWindow {
             .children(upload_problem.map(|p| Label::new(p).text_color(cx.theme().danger)))
             .child(self.upload_section(cx))
             .child(self.deliveries_section(cx))
+            .child(self.photo_organizer.clone())
             .child(self.language_section(cx))
             .child(self.start_on_boot_section(cx))
             .child(self.about_section(cx))

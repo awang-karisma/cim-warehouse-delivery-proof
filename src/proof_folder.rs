@@ -1,5 +1,6 @@
 //! Proof Folder scanner: valid Delivery Folders and Unplaced Photos.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -190,14 +191,15 @@ fn delivery_date(name: &str) -> Option<Date> {
 }
 
 /// JPEG, PNG and HEIC/HEIF, by extension, case-insensitively.
-fn is_photo(file_name: &str) -> bool {
-    let Some((_, extension)) = file_name.rsplit_once('.') else {
-        return false;
-    };
-    crate::heic::is_heic_file_name(file_name)
-        || ["jpg", "jpeg", "png"]
-            .iter()
-            .any(|e| extension.eq_ignore_ascii_case(e))
+pub(crate) fn is_photo(file_name: impl AsRef<OsStr>) -> bool {
+    Path::new(file_name.as_ref())
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| {
+            ["jpg", "jpeg", "png", "heic", "heif"]
+                .iter()
+                .any(|e| extension.eq_ignore_ascii_case(e))
+        })
 }
 
 #[cfg(test)]

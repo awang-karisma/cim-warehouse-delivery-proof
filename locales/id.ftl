@@ -153,7 +153,26 @@ setup-category-label = Kategori
 setup-forum-label = Proof Forum
 setup-start-enabled = Mulai bersama komputer: Aktif
 setup-start-disabled = Mulai bersama komputer: Nonaktif
-settings-heading = Pengaturan
 settings-start-enabled = Mulai bersama komputer: Aktif
 settings-start-disabled = Mulai bersama komputer: Nonaktif
+settings-heading = Pengaturan
+
+intake-heading = Pengatur Foto Masuk
+intake-settings-heading = Folder pengatur foto
+intake-folder = Folder Foto Masuk
+intake-duplicates-folder = Folder Duplikat
+intake-holding-folder = Folder Penampungan Foto
+intake-folder-unset = Belum diatur
+intake-folder-choose = Pilih folder
+intake-folder-clear = Hapus pilihan folder
+intake-picker-error = Pemilih folder tidak dapat dibuka: { $detail }
+intake-save-error = Pengaturan folder tidak dapat disimpan: { $detail }
+intake-scan = Pindai Folder Foto Masuk
+intake-scanning = Memindai Foto Bukti...
+intake-review-heading = Tinjau foto masuk
+intake-review-empty = Tidak ada Foto Bukti di Folder Foto Masuk.
+intake-review-count = { $count } Foto Bukti ditemukan
+intake-scan-error = Tidak dapat memindai { $path }: { $detail }
+intake-folder-overlap = Pilih Folder Foto Masuk yang terpisah dari Folder Bukti dan tidak berada di dalam folder keluaran: { $path }
+
 settings-edit = Ubah pengaturan
