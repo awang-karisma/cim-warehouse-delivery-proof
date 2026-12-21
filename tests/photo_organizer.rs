@@ -924,3 +924,191 @@ fn png_heic_and_heif_exif_supply_capture_time() {
         assert!(photo.warnings.is_empty());
     }
 }
+
+#[test]
+fn confirmed_session_uploads_only_retained_photos_to_the_linked_post() {
+    use jiff::civil::date;
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock,
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "a/20260101_100000.jpg");
+    file(&intake, "b/20260101_100000.jpg");
+    fs::write(intake.join("missing.jpg"), b"unresolved").unwrap();
+    let forum = Arc::new(FakeProofForum::new());
+    let post = forum.create_customer_post("Customer", "Customer").unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    ledger.record_customer_post("Customer", &post.id).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    session.hold_group(1).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    drop(ledger);
+
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        &db,
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+    let scan = engine.scan().unwrap();
+    assert_eq!(scan.deliveries.len(), 1);
+    assert_eq!(scan.deliveries[0].pending_photos.len(), 1);
+    assert!(scan.unplaced_photos.is_empty());
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 1);
+    let posts = forum.customer_posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].id, post.id);
+    assert_eq!(posts[0].messages.len(), 2);
+    assert_eq!(posts[0].messages[1].label, "1 Januari 2026");
+    assert_eq!(posts[0].messages[1].attachments.len(), 1);
+    assert_eq!(posts[0].messages[1].attachments[0].bytes, b"unchanged");
+    assert!(
+        temp.path()
+            .join("intake/phone/duplicates/b/20260101_100000.jpg")
+            .is_file()
+    );
+    assert!(temp.path().join("intake/holding/missing.jpg").is_file());
+
+    let delivery = settings.proof_folder.join("Customer/2026-01-01");
+    fs::rename(
+        delivery.join("20260101_100000.jpg"),
+        delivery.join("renamed.jpg"),
+    )
+    .unwrap();
+    let scan = engine.scan().unwrap();
+    assert!(scan.deliveries[0].pending_photos.is_empty());
+    assert_eq!(
+        scan.deliveries[0].uploaded_photos,
+        [delivery.join("renamed.jpg")]
+    );
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(forum.customer_posts()[0].messages.len(), 2);
+}
+
+#[test]
+fn organized_photo_matching_migrated_name_based_upload_is_not_uploaded_again() {
+    use jiff::civil::date;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock,
+        database::{MIGRATIONS, checksum},
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let forum = Arc::new(FakeProofForum::new());
+    let post = forum.create_customer_post("Customer", "Customer").unwrap();
+    let db_path = temp.path().join("ledger.sqlite3");
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))) STRICT;").unwrap();
+    db.execute_batch(MIGRATIONS[0].sql).unwrap();
+    db.execute(
+        "INSERT INTO schema_migrations(version, name, checksum) VALUES (1, ?1, ?2)",
+        (MIGRATIONS[0].name, checksum(MIGRATIONS[0].sql)),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO customer_posts(customer, post_id) VALUES (?1, ?2)",
+        ("Customer", &post.id.0),
+    )
+    .unwrap();
+    let hash = format!("{:x}", Sha256::digest(b"unchanged"));
+    db.execute("INSERT INTO uploaded_photos(customer, delivery_date, content_hash, message_id, attachment_id, local_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ("Customer", "2026-01-01", hash, "message", "attachment", "/old/location.jpg")).unwrap();
+    drop(db);
+
+    let mut ledger = UploadLedger::open(&db_path).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    drop(ledger);
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        &db_path,
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+    let scan = engine.scan().unwrap();
+    assert!(scan.deliveries[0].pending_photos.is_empty());
+    assert_eq!(
+        scan.deliveries[0].uploaded_photos,
+        [settings
+            .proof_folder
+            .join("Customer/2026-01-01/20260101_100000.jpg")]
+    );
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(forum.customer_posts()[0].messages.len(), 1);
+}
+
+#[test]
+fn failed_upload_of_organized_photo_remains_pending_and_retries() {
+    use jiff::civil::date;
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock,
+        proof_forum::{ProofForumError, fake::FakeProofForum},
+        upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    drop(ledger);
+    let forum = Arc::new(FakeProofForum::new());
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        &db,
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+    forum.fail_next_post_message(ProofForumError::Unavailable("connection reset".into()));
+    assert!(engine.upload_pass().is_err());
+    let scan = engine.scan().unwrap();
+    assert_eq!(
+        scan.deliveries[0].pending_photos,
+        [settings
+            .proof_folder
+            .join("Customer/2026-01-01/20260101_100000.jpg")]
+    );
+    assert!(scan.deliveries[0].uploaded_photos.is_empty());
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 1);
+    assert_eq!(forum.customer_posts()[0].messages[1].attachments.len(), 1);
+}
