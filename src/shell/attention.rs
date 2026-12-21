@@ -309,22 +309,16 @@ mod tests {
         let config = temp.path().join("settings.json");
         std::fs::write(&config, serde_json::json!({"proof_folder":temp.path().join("proof"),"server_id":"1","proof_forum_id":"2","photo_intake":{"intake_folder":intake,"holding_folder":temp.path().join("holding")}}).to_string()).unwrap();
         let mut settings = Settings::load(&config).unwrap();
-        let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+        let ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
         let mut session = OrganizationSession::new(
             photo_organizer::scan_intake(&settings).unwrap().unwrap(),
-            vec![],
+            vec!["Customer".into()],
         );
         session.hold_group(0).unwrap();
-        assert!(
-            session
-                .confirm(&settings, &mut ledger)
-                .unwrap()
-                .failures
-                .is_empty()
-        );
-        settings.photo_intake.intake_folder = None;
+        session.save_draft(&settings, &ledger).unwrap();
         assert!(organizer_attention(Some(&settings), &ledger).unwrap());
-        assert!(organizer_attention(None, &ledger).unwrap());
+        settings.photo_intake.intake_folder = None;
+        assert!(!organizer_attention(Some(&settings), &ledger).unwrap());
         let empty = UploadLedger::open(&temp.path().join("empty.sqlite3")).unwrap();
         assert!(!organizer_attention(Some(&settings), &empty).unwrap());
     }
