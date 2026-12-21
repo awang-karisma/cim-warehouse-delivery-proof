@@ -86,6 +86,66 @@ impl UploadLedger {
             .map_err(io_error)
     }
 
+    /// The Responsible Staff member recorded for a Delivery, if assigned.
+    pub fn delivery_staff(&self, customer: &str, date: Date) -> io::Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT staff FROM delivery_staff WHERE customer = ?1 AND delivery_date = ?2",
+                (customer, date.to_string()),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io_error)
+    }
+
+    pub(crate) fn set_delivery_staff(
+        &self,
+        customer: &str,
+        date: Date,
+        staff: Option<&str>,
+    ) -> io::Result<()> {
+        if let Some(staff) = staff {
+            self.connection.execute(
+                "INSERT INTO delivery_staff (customer, delivery_date, staff) VALUES (?1, ?2, ?3) ON CONFLICT(customer, delivery_date) DO UPDATE SET staff = excluded.staff",
+                (customer, date.to_string(), staff),
+            ).map_err(io_error)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn organization_draft(
+        &self,
+        intake: &str,
+        proof: &str,
+    ) -> io::Result<Option<String>> {
+        self.connection.query_row(
+            "SELECT state FROM organization_drafts WHERE intake_folder = ?1 AND proof_folder = ?2",
+            (intake, proof), |row| row.get(0),
+        ).optional().map_err(io_error)
+    }
+
+    pub(crate) fn save_organization_draft(
+        &self,
+        intake: &str,
+        proof: &str,
+        state: &str,
+    ) -> io::Result<()> {
+        self.connection.execute(
+            "INSERT INTO organization_drafts (intake_folder, proof_folder, state) VALUES (?1, ?2, ?3) ON CONFLICT(intake_folder, proof_folder) DO UPDATE SET state = excluded.state",
+            (intake, proof, state),
+        ).map(drop).map_err(io_error)
+    }
+
+    pub(crate) fn delete_organization_draft(&self, intake: &str, proof: &str) -> io::Result<()> {
+        self.connection
+            .execute(
+                "DELETE FROM organization_drafts WHERE intake_folder = ?1 AND proof_folder = ?2",
+                (intake, proof),
+            )
+            .map(drop)
+            .map_err(io_error)
+    }
+
     /// Remembers the Customer Post of `customer`.
     pub fn record_customer_post(
         &mut self,

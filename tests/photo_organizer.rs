@@ -32,6 +32,270 @@ fn file(root: &Path, relative: &str) {
 }
 
 #[test]
+fn staff_can_review_split_merge_and_reassign_without_moving_photos() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    file(&intake, "20260101_100100.jpg");
+    file(&intake, "20260101_120000.jpg");
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let mut session =
+        photo_organizer::OrganizationSession::new(review, vec!["Puskesmas Ubung".into()]);
+    assert_eq!(
+        session.similar_customers(" puskesmas  ubung "),
+        ["Puskesmas Ubung"]
+    );
+    session.select_customer(0, "Puskesmas Ubung").unwrap();
+    session.split(0, 1).unwrap();
+    session.move_photo(1, 0, 2).unwrap();
+    session.merge(0).unwrap();
+    assert_eq!(session.groups.len(), 1);
+    assert_eq!(session.groups[0].photos.len(), 3);
+    assert_eq!(
+        fs::read(intake.join("20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn confirmation_rejects_redirected_intake_and_delivery_directories() {
+    use std::os::unix::fs::symlink;
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "phone/20260101_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    fs::rename(intake.join("phone"), temp.path().join("outside")).unwrap();
+    symlink(temp.path().join("outside"), intake.join("phone")).unwrap();
+    let report = session.confirm(&settings, &mut ledger).unwrap();
+    assert_eq!(report.failures.len(), 1);
+    assert!(temp.path().join("outside/20260101_100000.jpg").exists());
+    fs::remove_file(intake.join("phone")).unwrap();
+    fs::rename(temp.path().join("outside"), intake.join("phone")).unwrap();
+    fs::create_dir_all(temp.path().join("outside")).unwrap();
+    fs::create_dir_all(&settings.proof_folder).unwrap();
+    fs::remove_dir_all(settings.proof_folder.join("Customer")).unwrap();
+    symlink(
+        temp.path().join("outside"),
+        settings.proof_folder.join("Customer"),
+    )
+    .unwrap();
+    let report = session.confirm(&settings, &mut ledger).unwrap();
+    assert_eq!(report.failures.len(), 1);
+    assert!(intake.join("phone/20260101_100000.jpg").exists());
+    assert!(!temp.path().join("outside/2026-01-01").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn case_only_new_customer_cannot_reuse_existing_customer_folder() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    fs::create_dir_all(settings.proof_folder.join("Customer")).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.create_customer(0, "customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert_eq!(result.failures.len(), 1);
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+    assert!(!settings.proof_folder.join("Customer/2026-01-01").exists());
+}
+
+#[test]
+fn confirmation_merges_groups_and_persists_responsible_staff() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    file(&intake, "20260101_120000.jpg");
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(review, vec!["Customer".into()]);
+    session.session_staff = Some("Ayu".into());
+    session.select_customer(0, "Customer").unwrap();
+    session.select_customer(1, "Customer").unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(result.moved.len(), 2);
+    let delivery = temp.path().join("proof/Customer/2026-01-01");
+    assert_eq!(
+        fs::read(delivery.join("20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+    assert_eq!(
+        fs::read(delivery.join("20260101_120000.jpg")).unwrap(),
+        b"unchanged"
+    );
+    assert!(!intake.join("20260101_100000.jpg").exists());
+    assert!(!temp.path().join("proof/Customer/.metadata").exists());
+    drop(ledger);
+    let ledger = UploadLedger::open(&db).unwrap();
+    assert_eq!(
+        ledger
+            .delivery_staff("Customer", jiff::civil::date(2026, 1, 1))
+            .unwrap()
+            .as_deref(),
+        Some("Ayu")
+    );
+}
+
+#[test]
+fn organization_draft_resumes_and_cancel_leaves_photos_in_intake() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    session.session_staff = Some("Ayu".into());
+    let db = temp.path().join("ledger.sqlite3");
+    let ledger = UploadLedger::open(&db).unwrap();
+    session.save_draft(&settings, &ledger).unwrap();
+    drop(ledger);
+    let ledger = UploadLedger::open(&db).unwrap();
+    let resumed = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.groups[0].customer.as_deref(), Some("Customer"));
+    assert_eq!(resumed.session_staff.as_deref(), Some("Ayu"));
+    photo_organizer::OrganizationSession::cancel_draft(&settings, &ledger).unwrap();
+    assert!(
+        photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fs::read(intake.join("20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+}
+
+#[test]
+fn failed_collision_stays_retryable_without_clobbering_existing_photo() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    let destination = temp
+        .path()
+        .join("proof/Customer/2026-01-01/20260101_100000.jpg");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::write(&destination, b"existing").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert_eq!(result.failures.len(), 1);
+    assert!(result.moved.is_empty());
+    assert_eq!(fs::read(&destination).unwrap(), b"existing");
+    assert_eq!(
+        fs::read(intake.join("20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+    fs::remove_file(&destination).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(fs::read(destination).unwrap(), b"unchanged");
+}
+
+#[test]
+fn confirmation_writes_marker_only_for_known_customer_post() {
+    use warehouse_delivery_proof::{proof_forum::CustomerPostId, upload_ledger::UploadLedger};
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    ledger
+        .record_customer_post("Customer", &CustomerPostId("123".into()))
+        .unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    assert!(temp.path().join("proof/Customer/.metadata").is_file());
+}
+
+#[test]
+fn incomplete_review_never_moves_and_explicit_new_customer_is_distinct() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    file(&intake, "missing.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer A".into()],
+    );
+    assert_eq!(session.similar_customers("customer  a"), ["Customer A"]);
+    session.create_customer(0, "customer  a").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert!(session.confirm(&settings, &mut ledger).is_err());
+    assert!(intake.join("20260101_100000.jpg").exists());
+    assert!(!settings.proof_folder.exists());
+}
+
+#[test]
+fn per_delivery_override_survives_reopening() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    file(&intake, "20260102_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.session_staff = Some("Ayu".into());
+    session.select_customer(0, "Customer").unwrap();
+    session.select_customer(1, "Customer").unwrap();
+    session.groups[1].staff_override = Some("Budi".into());
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    drop(ledger);
+    let ledger = UploadLedger::open(&db).unwrap();
+    assert_eq!(
+        ledger
+            .delivery_staff("Customer", jiff::civil::date(2026, 1, 1))
+            .unwrap()
+            .as_deref(),
+        Some("Ayu")
+    );
+    assert_eq!(
+        ledger
+            .delivery_staff("Customer", jiff::civil::date(2026, 1, 2))
+            .unwrap()
+            .as_deref(),
+        Some("Budi")
+    );
+}
+
+#[test]
 fn lists_only_active_proof_photos_from_saved_folders() {
     let (temp, settings) = fixture();
     let path = temp.path().join("saved.json");

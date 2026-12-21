@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use jiff::civil::{Date, DateTime};
 use same_file::Handle;
+use serde::{Deserialize, Serialize};
 
+use crate::upload_ledger::UploadLedger;
 use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
 
 pub struct IntakeReview {
@@ -21,7 +23,7 @@ pub struct PhotoReviewGroup {
     pub photos: Vec<ReviewPhoto>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ReviewPhoto {
     pub path: PathBuf,
     pub timestamp: Option<DateTime>,
@@ -30,11 +32,422 @@ pub struct ReviewPhoto {
     pub gps: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PhotoWarning {
     MissingDate,
     MissingTime,
     MetadataConflict,
+}
+
+/// An editable review. No files move until the session is confirmed.
+#[derive(Serialize, Deserialize)]
+pub struct OrganizationSession {
+    pub groups: Vec<OrganizationGroup>,
+    pub session_staff: Option<String>,
+    pub customers: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct OrganizationGroup {
+    pub date: Option<Date>,
+    pub photos: Vec<ReviewPhoto>,
+    pub customer: Option<String>,
+    pub staff_override: Option<String>,
+}
+
+pub struct Confirmation {
+    pub moved: Vec<PathBuf>,
+    pub failures: Vec<MoveFailure>,
+}
+
+pub struct MoveFailure {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// Customer folders already in the Proof Folder, not provisional guesses.
+pub fn known_customers(settings: &Settings) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(&settings.proof_folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut customers = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && let Some(name) = entry.file_name().to_str()
+            && !name.starts_with('.')
+        {
+            customers.push(name.to_owned());
+        }
+    }
+    customers.sort();
+    Ok(customers)
+}
+
+fn valid_customer(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.trim() == name
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':'])
+}
+
+fn reject_redirected_ancestors(path: &Path) -> io::Result<()> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut current = PathBuf::new();
+    for component in absolute.components() {
+        if matches!(component, std::path::Component::ParentDir) {
+            return Err(io::Error::other("Parent components are not allowed"));
+        }
+        current.push(component.as_os_str());
+        if !current.has_root() {
+            continue;
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(io::Error::other("Redirected directory"));
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_directory(path: &Path) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error),
+    }
+    let kind = fs::symlink_metadata(path)?.file_type();
+    if kind.is_symlink() || !kind.is_dir() {
+        return Err(io::Error::other("Redirected or invalid directory"));
+    }
+    Ok(())
+}
+
+fn checked_source(intake: &Intake, relative: &Path) -> io::Result<PathBuf> {
+    let mut path = intake.root.path.clone();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(io::Error::other("Invalid intake path"));
+        };
+        path.push(name);
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        if kind.is_symlink() {
+            return Err(io::Error::other("Redirected intake path"));
+        }
+        if kind.is_dir()
+            && intake
+                .exclude(&path)
+                .map_err(|notice| io::Error::other(notice.key))?
+        {
+            return Err(io::Error::other("Photo is inside a managed output folder"));
+        }
+    }
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(io::Error::other("Invalid intake photo"));
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn check_customer_case(root: &Path, customer: &str) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if let Some(name) = entry.file_name().to_str()
+            && name != customer
+            && name.to_lowercase() == customer.to_lowercase()
+        {
+            return Err(io::Error::other("Customer folder differs only by case"));
+        }
+    }
+    Ok(())
+}
+
+fn move_without_clobber(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let mut source_file = fs::File::open(source)?;
+    let mut destination_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)?;
+    let copied = io::copy(&mut source_file, &mut destination_file)
+        .and_then(|_| destination_file.flush())
+        .and_then(|_| destination_file.sync_all());
+    drop(destination_file);
+    if let Err(error) = copied.and_then(|_| fs::remove_file(source)) {
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    Ok(())
+}
+
+impl OrganizationSession {
+    fn draft_key(settings: &Settings) -> Result<(String, String), String> {
+        let intake = settings
+            .photo_intake
+            .intake_folder
+            .as_ref()
+            .ok_or("Photo Intake Folder is not configured")?;
+        Ok((
+            intake
+                .to_str()
+                .ok_or("Invalid Photo Intake Folder path")?
+                .to_owned(),
+            settings
+                .proof_folder
+                .to_str()
+                .ok_or("Invalid Proof Folder path")?
+                .to_owned(),
+        ))
+    }
+
+    pub fn save_draft(&self, settings: &Settings, ledger: &UploadLedger) -> Result<(), String> {
+        let (intake, proof) = Self::draft_key(settings)?;
+        let state = serde_json::to_string(self).map_err(|error| error.to_string())?;
+        ledger
+            .save_organization_draft(&intake, &proof, &state)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn load_draft(settings: &Settings, ledger: &UploadLedger) -> Result<Option<Self>, String> {
+        let (intake, proof) = Self::draft_key(settings)?;
+        ledger
+            .organization_draft(&intake, &proof)
+            .map_err(|error| error.to_string())?
+            .map(|state| serde_json::from_str(&state).map_err(|error| error.to_string()))
+            .transpose()
+    }
+
+    pub fn cancel_draft(settings: &Settings, ledger: &UploadLedger) -> Result<(), String> {
+        let (intake, proof) = Self::draft_key(settings)?;
+        ledger
+            .delete_organization_draft(&intake, &proof)
+            .map_err(|error| error.to_string())
+    }
+    pub fn new(review: IntakeReview, customers: Vec<String>) -> Self {
+        Self {
+            groups: review
+                .groups
+                .into_iter()
+                .map(|group| OrganizationGroup {
+                    date: group.date,
+                    photos: group.photos,
+                    customer: None,
+                    staff_override: None,
+                })
+                .collect(),
+            session_staff: None,
+            customers,
+        }
+    }
+
+    pub fn split(&mut self, group: usize, at: usize) -> Result<(), String> {
+        let original = self.groups.get_mut(group).ok_or("Unknown group")?;
+        if at == 0 || at >= original.photos.len() {
+            return Err("Split must leave photos in both groups".into());
+        }
+        let next = OrganizationGroup {
+            date: original.date,
+            photos: original.photos.split_off(at),
+            customer: original.customer.clone(),
+            staff_override: original.staff_override.clone(),
+        };
+        self.groups.insert(group + 1, next);
+        Ok(())
+    }
+
+    pub fn merge(&mut self, group: usize) -> Result<(), String> {
+        if group >= self.groups.len().saturating_sub(1) {
+            return Err("No adjacent group".into());
+        }
+        let a = &self.groups[group];
+        let b = &self.groups[group + 1];
+        if a.date.is_some() && b.date.is_some() && a.date != b.date
+            || a.customer.is_some() && b.customer.is_some() && a.customer != b.customer
+            || a.staff_override.is_some()
+                && b.staff_override.is_some()
+                && a.staff_override != b.staff_override
+        {
+            return Err("Resolve conflicting assignments before merging".into());
+        }
+        let b = self.groups.remove(group + 1);
+        let a = &mut self.groups[group];
+        a.date = a.date.or(b.date);
+        a.customer = a.customer.take().or(b.customer);
+        a.staff_override = a.staff_override.take().or(b.staff_override);
+        a.photos.extend(b.photos);
+        Ok(())
+    }
+
+    pub fn move_photo(&mut self, from: usize, photo: usize, to: usize) -> Result<(), String> {
+        if from == to
+            || from >= self.groups.len()
+            || to >= self.groups.len()
+            || photo >= self.groups[from].photos.len()
+        {
+            return Err("Invalid photo or group".into());
+        }
+        let photo = self.groups[from].photos.remove(photo);
+        self.groups[to].photos.push(photo);
+        if self.groups[from].photos.is_empty() {
+            self.groups.remove(from);
+        }
+        Ok(())
+    }
+
+    pub fn similar_customers(&self, name: &str) -> Vec<String> {
+        fn normalized(s: &str) -> String {
+            s.split_whitespace().collect::<String>().to_lowercase()
+        }
+        let name = normalized(name);
+        self.customers
+            .iter()
+            .filter(|customer| normalized(customer) == name)
+            .cloned()
+            .collect()
+    }
+
+    pub fn select_customer(&mut self, group: usize, name: &str) -> Result<(), String> {
+        if !self.customers.iter().any(|customer| customer == name) {
+            return Err("Unknown Customer".into());
+        }
+        self.groups.get_mut(group).ok_or("Unknown group")?.customer = Some(name.into());
+        Ok(())
+    }
+
+    pub fn create_customer(&mut self, group: usize, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains(['/', '\\'])
+            || self.customers.iter().any(|c| c == name)
+        {
+            return Err("Invalid or existing Customer name".into());
+        }
+        let group = self.groups.get_mut(group).ok_or("Unknown group")?;
+        self.customers.push(name.into());
+        group.customer = Some(name.into());
+        Ok(())
+    }
+
+    /// Confirm all assigned groups. Failures remain in the session for retry.
+    pub fn confirm(
+        &mut self,
+        settings: &Settings,
+        ledger: &mut UploadLedger,
+    ) -> Result<Confirmation, String> {
+        use std::collections::HashMap;
+        let intake = settings
+            .photo_intake
+            .intake_folder
+            .as_ref()
+            .ok_or("Photo Intake Folder is not configured")?;
+        reject_redirected_ancestors(intake).map_err(|error| error.to_string())?;
+        reject_redirected_ancestors(&settings.proof_folder).map_err(|error| error.to_string())?;
+        let root = Directory::open(intake).map_err(|error| error.to_string())?;
+        let intake = Intake::new(settings, root).map_err(|notice| notice.key.to_string())?;
+        intake
+            .check_boundaries()
+            .map_err(|notice| notice.key.to_string())?;
+        let mut deliveries = HashMap::new();
+        for group in &self.groups {
+            let customer = group
+                .customer
+                .as_deref()
+                .ok_or("Every group needs a Customer")?;
+            let date = group.date.ok_or("Every group needs a Delivery Date")?;
+            if !valid_customer(customer) || !self.customers.iter().any(|known| known == customer) {
+                return Err("Invalid Customer".into());
+            }
+            let staff = group
+                .staff_override
+                .as_deref()
+                .or(self.session_staff.as_deref());
+            let key = (customer, date);
+            if let Some(previous) = deliveries.insert(key, staff)
+                && previous != staff
+            {
+                return Err("Groups for one Delivery have conflicting Responsible Staff".into());
+            }
+        }
+        let mut result = Confirmation {
+            moved: Vec::new(),
+            failures: Vec::new(),
+        };
+        for group in &mut self.groups {
+            let customer = group.customer.as_deref().expect("validated Customer");
+            let date = group.date.expect("validated date");
+            let customer_dir = settings.proof_folder.join(customer);
+            let delivery = customer_dir.join(date.to_string());
+            let staff = group
+                .staff_override
+                .as_deref()
+                .or(self.session_staff.as_deref());
+            let prepare = (|| -> io::Result<()> {
+                if !settings.proof_folder.exists() {
+                    fs::create_dir_all(&settings.proof_folder)?;
+                }
+                let root_type = fs::symlink_metadata(&settings.proof_folder)?.file_type();
+                if root_type.is_symlink() || !root_type.is_dir() {
+                    return Err(io::Error::other("Redirected Proof Folder"));
+                }
+                Intake::new(settings, Directory::open(&intake.root.path)?)
+                    .and_then(|current| current.check_boundaries())
+                    .map_err(|notice| io::Error::other(notice.key))?;
+                #[cfg(windows)]
+                check_customer_case(&settings.proof_folder, customer)?;
+                ensure_directory(&customer_dir)?;
+                ensure_directory(&delivery)?;
+                if let Some(post) = ledger.customer_post(customer)? {
+                    ledger.remember_link(&settings.proof_folder, customer, &post)?;
+                }
+                ledger.set_delivery_staff(customer, date, staff)
+            })();
+            group.photos.retain(|photo| {
+                let attempt = match &prepare {
+                    Ok(()) => checked_source(&intake, &photo.path).and_then(|source| {
+                        let name = photo
+                            .path
+                            .file_name()
+                            .ok_or_else(|| io::Error::other("Invalid photo name"))?;
+                        move_without_clobber(&source, &delivery.join(name))
+                    }),
+                    Err(error) => Err(io::Error::other(error.to_string())),
+                };
+                match attempt {
+                    Ok(()) => {
+                        result.moved.push(photo.path.clone());
+                        false
+                    }
+                    Err(error) => {
+                        result.failures.push(MoveFailure {
+                            path: photo.path.clone(),
+                            error: error.to_string(),
+                        });
+                        true
+                    }
+                }
+            });
+        }
+        self.groups.retain(|group| !group.photos.is_empty());
+        if self.groups.is_empty() {
+            Self::cancel_draft(settings, ledger)?;
+        } else {
+            self.save_draft(settings, ledger)?;
+        }
+        Ok(result)
+    }
 }
 
 fn filename_date(path: &Path) -> (Option<Date>, Option<DateTime>) {

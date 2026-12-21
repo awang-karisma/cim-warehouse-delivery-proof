@@ -15,4 +15,4 @@ mod proof_folder;
 pub mod proof_forum;
 pub mod settings;
 pub mod upload_engine;
-mod upload_ledger;
+pub mod upload_ledger;

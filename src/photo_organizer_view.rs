@@ -3,14 +3,18 @@ use std::path::PathBuf;
 use gpui::PathPromptOptions;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use warehouse_delivery_proof::photo_organizer::{
-    IntakeReview, PhotoWarning, scan_intake, validate_folders,
+    OrganizationSession, PhotoWarning, known_customers, scan_intake, validate_folders,
 };
-use warehouse_delivery_proof::settings::{PhotoIntakeSettings, Settings, settings_path};
+use warehouse_delivery_proof::settings::{
+    PhotoIntakeSettings, Settings, database_path, settings_path,
+};
+use warehouse_delivery_proof::upload_ledger::UploadLedger;
 
 use crate::i18n::Message;
 use crate::shell::Translate;
@@ -45,21 +49,57 @@ pub(crate) struct PhotoOrganizerView {
     picking: bool,
     scanning: bool,
     folder_error: Option<Message>,
-    review: Option<Result<IntakeReview, Message>>,
+    review: Option<Result<OrganizationSession, Message>>,
+    customer_input: Option<Entity<InputState>>,
+    date_input: Option<Entity<InputState>>,
+    staff_input: Option<Entity<InputState>>,
+    error: Option<String>,
+    final_review: bool,
+    checked_customer: String,
 }
 
 impl PhotoOrganizerView {
     pub fn new() -> Self {
-        let (folders, folder_error) = match Settings::load(&settings_path()) {
-            Ok(settings) => (Some(settings.photo_intake), None),
-            Err(error) => (None, Some(Message::from(error.notice()))),
+        let (folders, folder_error, review) = match Settings::load(&settings_path()) {
+            Ok(settings) => {
+                let review = UploadLedger::open(&database_path())
+                    .map_err(|e| e.to_string())
+                    .and_then(|ledger| OrganizationSession::load_draft(&settings, &ledger))
+                    .map_err(|detail| Message::new("intake-session-error").arg("detail", detail));
+                (Some(settings.photo_intake), None, review.transpose())
+            }
+            Err(error) => (None, Some(Message::from(error.notice())), None),
         };
         Self {
             folders,
             picking: false,
             scanning: false,
             folder_error,
-            review: None,
+            review,
+            customer_input: None,
+            date_input: None,
+            staff_input: None,
+            error: None,
+            final_review: false,
+            checked_customer: String::new(),
+        }
+    }
+
+    fn save_draft(&mut self) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Some(Ok(session)) = &self.review {
+            let result = Settings::load(&settings_path())
+                .map_err(|e| e.to_string())
+                .and_then(|settings| {
+                    UploadLedger::open(&database_path())
+                        .map_err(|e| e.to_string())
+                        .and_then(|ledger| session.save_draft(&settings, &ledger))
+                });
+            if let Err(error) = result {
+                self.error = Some(error);
+            }
         }
     }
 
@@ -155,12 +195,21 @@ impl PhotoOrganizerView {
                 .spawn(async {
                     let settings = Settings::load(&settings_path())
                         .map_err(|error| Message::from(error.notice()))?;
-                    scan_intake(&settings).map_err(|notice| Message::from(&notice))
+                    let customers = known_customers(&settings).map_err(|error| {
+                        Message::new("intake-session-error").arg("detail", error.to_string())
+                    })?;
+                    scan_intake(&settings)
+                        .map(|review| {
+                            review.map(|review| OrganizationSession::new(review, customers))
+                        })
+                        .map_err(|notice| Message::from(&notice))
                 })
                 .await;
             this.update(cx, |view, cx| {
                 view.scanning = false;
                 view.review = review.transpose();
+                view.error = None;
+                view.save_draft();
                 cx.notify();
             })
             .ok();
@@ -170,7 +219,7 @@ impl PhotoOrganizerView {
 
     fn review_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = match &self.review {
-            Some(Ok(review)) => review.photos.len(),
+            Some(Ok(review)) => review.groups.iter().map(|group| group.photos.len()).sum(),
             _ => 0,
         };
         let status = if self.scanning {
@@ -194,6 +243,7 @@ impl PhotoOrganizerView {
                     .disabled(
                         self.scanning
                             || self.picking
+                            || matches!(&self.review, Some(Ok(_)))
                             || !self
                                 .folders
                                 .as_ref()
@@ -329,11 +379,323 @@ impl PhotoOrganizerView {
                 )
             })
     }
+    fn session_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut section = v_flex().gap_2();
+        let Some(Ok(session)) = &self.review else {
+            return section;
+        };
+        let (Some(customer), Some(date), Some(staff)) =
+            (&self.customer_input, &self.date_input, &self.staff_input)
+        else {
+            return section;
+        };
+        section = section
+            .child(Label::new(cx.t("intake-customer-input")))
+            .child(Input::new(customer).small())
+            .child(
+                Button::new("intake-check-customer")
+                    .label(cx.t("intake-check-customer"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.checked_customer = view
+                            .customer_input
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .value()
+                            .to_string();
+                        cx.notify();
+                    })),
+            )
+            .child(Label::new(cx.t("intake-date-input")))
+            .child(Input::new(date).small())
+            .child(Label::new(cx.t("intake-staff-input")))
+            .child(Input::new(staff).small())
+            .child(
+                Button::new("intake-session-staff")
+                    .label(cx.t("intake-session-staff"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let value = view
+                            .staff_input
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_owned();
+                        if let Some(Ok(session)) = &mut view.review {
+                            session.session_staff = (!value.is_empty()).then_some(value);
+                        }
+                        view.error = None;
+                        view.save_draft();
+                        view.final_review = false;
+                        cx.notify();
+                    })),
+            );
+        let name = &self.checked_customer;
+        for (index, group) in session.groups.iter().enumerate() {
+            let summary = format!(
+                "{}: {} / {} / {}",
+                index + 1,
+                group.customer.as_deref().unwrap_or("—"),
+                group.date.map_or_else(|| "—".into(), |d| d.to_string()),
+                group
+                    .staff_override
+                    .as_deref()
+                    .or(session.session_staff.as_deref())
+                    .unwrap_or("—")
+            );
+            let mut row = v_flex().gap_1().child(Label::new(summary));
+            for (candidate_index, candidate) in session.customers.iter().enumerate() {
+                let candidate = candidate.clone();
+                row = row.child(
+                    Button::new((
+                        "intake-select-customer",
+                        index * session.customers.len() + candidate_index,
+                    ))
+                    .small()
+                    .label(candidate.clone())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(Ok(session)) = &mut view.review {
+                            view.error = session.select_customer(index, &candidate).err();
+                        }
+                        view.save_draft();
+                        view.final_review = false;
+                        cx.notify();
+                    })),
+                );
+            }
+            let similar = session.similar_customers(name);
+            if !similar.is_empty() {
+                row = row.child(Label::new(format!(
+                    "{}: {}",
+                    cx.t("intake-similar"),
+                    similar.join(", ")
+                )));
+            }
+            row = row
+                .child(
+                    Button::new(("intake-create-customer", index))
+                        .small()
+                        .label(cx.t("intake-create-customer"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let name = view
+                                .customer_input
+                                .as_ref()
+                                .unwrap()
+                                .read(cx)
+                                .value()
+                                .to_string();
+                            if name != view.checked_customer {
+                                view.error = Some(cx.t("intake-check-first").to_string());
+                                cx.notify();
+                                return;
+                            }
+                            if let Some(Ok(session)) = &mut view.review {
+                                view.error = session.create_customer(index, &name).err();
+                            }
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(("intake-set-date", index))
+                        .small()
+                        .label(cx.t("intake-set-date"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let value = view
+                                .date_input
+                                .as_ref()
+                                .unwrap()
+                                .read(cx)
+                                .value()
+                                .to_string();
+                            match value.parse() {
+                                Ok(date) => {
+                                    if let Some(Ok(session)) = &mut view.review {
+                                        session.groups[index].date = Some(date);
+                                    }
+                                    view.error = None;
+                                }
+                                Err(_) => {
+                                    view.error = Some(cx.t("intake-invalid-date").to_string())
+                                }
+                            }
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new(("intake-set-override", index))
+                        .small()
+                        .label(cx.t("intake-set-override"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let value = view
+                                .staff_input
+                                .as_ref()
+                                .unwrap()
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .to_owned();
+                            if let Some(Ok(session)) = &mut view.review {
+                                session.groups[index].staff_override =
+                                    (!value.is_empty()).then_some(value);
+                            }
+                            view.error = None;
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                );
+            if index + 1 < session.groups.len() {
+                row = row.child(
+                    Button::new(("intake-merge", index))
+                        .small()
+                        .label(cx.t("intake-merge"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(Ok(session)) = &mut view.review {
+                                view.error = session.merge(index).err();
+                            }
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                );
+            }
+            for (photo_index, photo) in group.photos.iter().enumerate() {
+                let mut photo_row = v_flex()
+                    .gap_1()
+                    .child(Label::new(photo.path.to_string_lossy().into_owned()));
+                if photo_index > 0 {
+                    photo_row = photo_row.child(
+                        Button::new(("intake-split", index * 100000 + photo_index))
+                            .small()
+                            .label(cx.t("intake-split"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(Ok(session)) = &mut view.review {
+                                    view.error = session.split(index, photo_index).err();
+                                }
+                                view.save_draft();
+                                view.final_review = false;
+                                cx.notify();
+                            })),
+                    );
+                }
+                for target in 0..session.groups.len() {
+                    if target == index {
+                        continue;
+                    }
+                    let label =
+                        cx.message(&Message::new("intake-move-to").arg("number", target + 1));
+                    photo_row = photo_row.child(
+                        Button::new(SharedString::from(format!(
+                            "intake-move-{index}-{photo_index}-{target}"
+                        )))
+                        .small()
+                        .label(label)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(Ok(session)) = &mut view.review {
+                                view.error = session.move_photo(index, photo_index, target).err();
+                            }
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                    );
+                }
+                row = row.child(photo_row);
+            }
+            section = section.child(row);
+        }
+        if let Some(error) = &self.error {
+            section = section.child(Label::new(error.clone()).text_color(cx.theme().danger));
+        }
+        section = section.child(
+            Button::new("intake-cancel-session")
+                .label(cx.t("intake-cancel-session"))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    let result = Settings::load(&settings_path())
+                        .map_err(|e| e.to_string())
+                        .and_then(|settings| {
+                            UploadLedger::open(&database_path())
+                                .map_err(|e| e.to_string())
+                                .and_then(|ledger| {
+                                    OrganizationSession::cancel_draft(&settings, &ledger)
+                                })
+                        });
+                    match result {
+                        Ok(()) => {
+                            view.review = None;
+                            view.error = None;
+                            view.final_review = false;
+                        }
+                        Err(error) => view.error = Some(error),
+                    }
+                    cx.notify();
+                })),
+        );
+        if self.final_review {
+            section = section
+                .child(Label::new(cx.t("intake-final-instruction")))
+                .child(
+                    Button::new("intake-confirm-session")
+                        .label(cx.t("intake-confirm-session"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let result = (|| {
+                                let settings = Settings::load(&settings_path())
+                                    .map_err(|error| error.to_string())?;
+                                let mut ledger = UploadLedger::open(&database_path())
+                                    .map_err(|error| error.to_string())?;
+                                let Some(Ok(session)) = &mut view.review else {
+                                    return Ok(String::new());
+                                };
+                                let result = session.confirm(&settings, &mut ledger)?;
+                                Ok::<_, String>(
+                                    result
+                                        .failures
+                                        .iter()
+                                        .map(|failure| {
+                                            format!("{}: {}", failure.path.display(), failure.error)
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                )
+                            })();
+                            match result {
+                                Ok(errors) if errors.is_empty() => {
+                                    view.review = None;
+                                    view.error = None;
+                                }
+                                Ok(errors) | Err(errors) => view.error = Some(errors),
+                            }
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                );
+        } else {
+            section = section.child(
+                Button::new("intake-final-review")
+                    .label(cx.t("intake-final-review"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.final_review = true;
+                        cx.notify();
+                    })),
+            );
+        }
+        section
+    }
 }
 
 impl Render for PhotoOrganizerView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.scanning || self.picking;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.customer_input.is_none() {
+            self.customer_input = Some(cx.new(|cx| InputState::new(window, cx)));
+            self.date_input = Some(cx.new(|cx| InputState::new(window, cx)));
+            self.staff_input = Some(cx.new(|cx| InputState::new(window, cx)));
+        }
+        let busy = self.scanning || self.picking || matches!(&self.review, Some(Ok(_)));
         let mut folders = v_flex()
             .gap_2()
             .child(Label::new(cx.t("intake-settings-heading")));
@@ -409,5 +771,6 @@ impl Render for PhotoOrganizerView {
                     .map(|error| Label::new(cx.message(error)).text_color(cx.theme().danger)),
             )
             .child(self.review_section(cx))
+            .child(self.session_controls(cx))
     }
 }
