@@ -5,10 +5,12 @@
 //! (`QuitMode::Explicit`). Patterns from
 //! `.scratch/delivery-proof/prototype-tray-heic-findings.md`.
 
+mod attention;
 pub(crate) mod main_window;
 mod tray;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Global, PromptLevel, QuitMode, SharedString,
@@ -49,6 +51,12 @@ pub fn run(options: Options) {
                 upload_problem: None,
                 organizer_attention: false,
                 identity_attention: false,
+                identity_state: attention::IdentityState::default(),
+                attention_scan_running: false,
+                identity_revision: 0,
+                organizer_revision: 0,
+                notification_gate: attention::NotificationGate::default(),
+                pending_modal: attention::PendingModal::default(),
             });
             cx.on_window_closed(|cx, closed| {
                 let shell = cx.global_mut::<Shell>();
@@ -59,7 +67,18 @@ pub fn run(options: Options) {
             .detach();
 
             tray::start(cx);
-            refresh_organizer_attention(cx);
+            refresh_attention(options.start_hidden, cx);
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(300))
+                        .await;
+                    cx.update(|cx| {
+                        refresh_attention(true, cx);
+                    });
+                }
+            })
+            .detach();
             if !options.start_hidden {
                 show_window(cx);
             }
@@ -85,6 +104,12 @@ struct Shell {
     upload_problem: Option<Notice>,
     organizer_attention: bool,
     identity_attention: bool,
+    identity_state: attention::IdentityState,
+    attention_scan_running: bool,
+    identity_revision: u64,
+    organizer_revision: u64,
+    notification_gate: attention::NotificationGate,
+    pending_modal: attention::PendingModal,
 }
 
 impl Global for Shell {}
@@ -148,53 +173,147 @@ pub fn set_upload_problem(problem: Option<Notice>, cx: &mut App) {
 }
 
 pub(crate) fn set_organizer_attention(attention: bool, cx: &mut App) {
+    cx.global_mut::<Shell>().organizer_revision += 1;
     cx.global_mut::<Shell>().organizer_attention = attention;
     tray::retranslate(cx);
     cx.refresh_windows();
 }
 
-fn refresh_organizer_attention(cx: &mut App) {
-    use warehouse_delivery_proof::{
-        photo_organizer::{OrganizationSession, held_photos},
-        settings::{Settings, database_path, settings_path},
-        upload_ledger::UploadLedger,
-    };
-    let pending = UploadLedger::open(&database_path())
-        .ok()
-        .is_some_and(|ledger| {
-            held_photos(&ledger).is_ok_and(|held| !held.is_empty())
-                || Settings::load(&settings_path())
-                    .ok()
-                    .and_then(|settings| {
-                        OrganizationSession::load_draft(&settings, &ledger)
-                            .ok()
-                            .flatten()
-                    })
-                    .is_some_and(|draft| !draft.failures.is_empty())
+fn refresh_attention(include_identity: bool, cx: &mut App) {
+    if cx.global::<Shell>().attention_scan_running {
+        return;
+    }
+    let identity_revision = cx.global::<Shell>().identity_revision;
+    let organizer_revision = cx.global::<Shell>().organizer_revision;
+    cx.global_mut::<Shell>().attention_scan_running = true;
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                use warehouse_delivery_proof::{
+                    settings::{Settings, database_path, settings_path},
+                    upload_ledger::UploadLedger,
+                };
+                let organizer = (|| -> Result<bool, String> {
+                    let settings_path = settings_path();
+                    let database_path = database_path();
+                    let settings = if settings_path.try_exists().map_err(|e| e.to_string())? {
+                        Some(Settings::load(&settings_path).map_err(|e| e.to_string())?)
+                    } else {
+                        None
+                    };
+                    if settings.is_none()
+                        && !database_path.try_exists().map_err(|e| e.to_string())?
+                    {
+                        return Ok(false);
+                    }
+                    let ledger = UploadLedger::open(&database_path).map_err(|e| e.to_string())?;
+                    attention::organizer_attention(settings.as_ref(), &ledger)
+                })();
+                let identity = include_identity.then(|| {
+                    attention::identity_attention(
+                        &settings_path(),
+                        &warehouse_delivery_proof::credentials::KeyringCredentialStore,
+                        || {
+                            warehouse_delivery_proof::settings::upload_engine()
+                                .and_then(|engine| engine.scan_identity_attention())
+                        },
+                    )
+                });
+                (organizer, identity)
+            })
+            .await;
+        cx.update(|cx| {
+            cx.global_mut::<Shell>().attention_scan_running = false;
+            if cx.global::<Shell>().organizer_revision == organizer_revision {
+                match result.0 {
+                    Ok(attention) => {
+                        let new = attention && !cx.global::<Shell>().organizer_attention;
+                        set_organizer_attention(attention, cx);
+                        if new {
+                            let message = cx.t("intake-attention-notice");
+                            send_attention(message.to_string(), cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("cannot refresh organizer attention: {error}");
+                        set_organizer_attention(true, cx);
+                    }
+                }
+            }
+            if cx.global::<Shell>().identity_revision == identity_revision
+                && let Some(identity) = result.1
+            {
+                match identity {
+                    Ok(Some(scan)) => update_identity_attention(Ok(scan), cx),
+                    Ok(None) => {
+                        let shell = cx.global_mut::<Shell>();
+                        shell.identity_state.unconfigured();
+                        shell.identity_attention = shell.identity_state.needs_attention();
+                        tray::retranslate(cx);
+                    }
+                    Err(error) => update_identity_attention(Err(error), cx),
+                }
+            }
         });
-    set_organizer_attention(pending, cx);
+    })
+    .detach();
 }
 
-/// Keeps Customer identity attention visible while the window is hidden.
-pub fn set_identity_attention(attention: bool, cx: &mut App) {
-    if cx.global::<Shell>().identity_attention != attention {
-        cx.global_mut::<Shell>().identity_attention = attention;
-        tray::retranslate(cx);
+/// Update the shared identity snapshot from any scan, preserving failed lookups.
+pub(crate) fn update_identity_attention(
+    result: Result<
+        warehouse_delivery_proof::upload_engine::IdentityAttentionScan,
+        warehouse_delivery_proof::upload_engine::EngineError,
+    >,
+    cx: &mut App,
+) {
+    if let Err(error) = &result {
+        log::warn!("cannot refresh Customer identity attention: {error}");
+    }
+    cx.global_mut::<Shell>().identity_revision += 1;
+    let state = &mut cx.global_mut::<Shell>().identity_state;
+    let new = state.apply(result.map_err(|_| ()));
+    let attention = state.needs_attention();
+    cx.global_mut::<Shell>().identity_attention = attention;
+    tray::retranslate(cx);
+    if new {
+        let message = cx.t("identity-attention-notice");
+        send_attention(message.to_string(), cx);
     }
 }
 
-/// Deliver an OS notification, falling back to a modal if delivery fails.
-pub(crate) fn notify_attention(message: &str, window: &mut Window, cx: &mut App) {
-    if let Err(error) = notify_rust::Notification::new()
-        .summary(DISPLAY_NAME)
-        .body(message)
-        .show()
+/// Requests a desktop notification without blocking the UI thread.
+pub(crate) fn notify_attention(message: &str, _window: &mut Window, cx: &mut App) {
+    send_attention(message.to_owned(), cx);
+}
+
+fn send_attention(message: String, cx: &mut App) {
+    if !cx
+        .global_mut::<Shell>()
+        .notification_gate
+        .admit(&message, std::time::Instant::now())
     {
-        log::warn!("cannot send desktop notification: {error}");
-        // The tray tooltip is persistent status, not a notification channel.
-        let ok = cx.t("intake-attention-ok");
-        drop(window.prompt(PromptLevel::Warning, message, None, &[ok.as_ref()], cx));
+        return;
     }
+    cx.spawn(async move |cx| {
+        let text = message.clone();
+        let delivered = cx
+            .background_executor()
+            .spawn(async move { attention::deliver(&attention::DesktopNotifier, &text) })
+            .await;
+        cx.update(|cx| {
+            if attention::modal_required(
+                delivered,
+                cx.global::<Shell>().window.is_some(),
+                tray::available(cx),
+            ) {
+                cx.global_mut::<Shell>().pending_modal.push(message);
+                show_window(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The problem that stopped uploads, translated, for the window and tray.
@@ -242,7 +361,21 @@ fn show_window(cx: &mut App) {
             let shell = cx.global_mut::<Shell>();
             shell.opening = false;
             match opened {
-                Ok((handle, _view)) => shell.window = Some(handle),
+                Ok((handle, _view)) => {
+                    shell.window = Some(handle);
+                    if let Some(message) = shell.pending_modal.take() {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            let ok = cx.t("intake-attention-ok");
+                            drop(window.prompt(
+                                PromptLevel::Warning,
+                                &message,
+                                None,
+                                &[ok.as_ref()],
+                                cx,
+                            ));
+                        });
+                    }
+                }
                 Err(err) => eprintln!("cannot open the window: {err:#}"),
             }
         });

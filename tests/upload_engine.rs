@@ -228,6 +228,44 @@ fn scan_keeps_local_results_when_warning_lookup_fails_and_refreshes() {
 }
 
 #[test]
+fn identity_attention_detects_renames_and_reports_discord_lookup_failures() {
+    let world = World::new();
+    world.put("Old/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    fs::rename(
+        world.proof_folder.path().join("Old"),
+        world.proof_folder.path().join("New"),
+    )
+    .unwrap();
+    let engine = world.engine();
+    let attention = engine.scan_identity_attention().unwrap();
+    assert_eq!(attention.identity_warnings.len(), 1);
+    assert_eq!(attention.identity_warnings[0].customer, "New");
+    let posts = world.forum.customer_posts();
+    world
+        .forum
+        .fail_next_call(ProofForumError::Unavailable("offline".into()));
+    let offline = engine.scan_identity_attention().unwrap();
+    assert_eq!(offline.identity_warnings, attention.identity_warnings);
+    assert!(offline.customer_name_warning_error.is_some());
+    assert_eq!(world.forum.customer_posts(), posts);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn identity_attention_does_not_read_photo_bytes() {
+    use std::os::unix::fs::symlink;
+    let world = World::new();
+    let folder = world.proof_folder.path().join("Customer/2026-12-17");
+    fs::create_dir_all(&folder).unwrap();
+    symlink("/proc/self/mem", folder.join("unreadable.jpg")).unwrap();
+    assert!(world.engine().scan().is_err());
+    let attention = world.engine().scan_identity_attention().unwrap();
+    assert!(attention.identity_warnings.is_empty());
+    assert!(attention.customer_name_warning_error.is_none());
+}
+
+#[test]
 fn first_pass_creates_the_customer_post_and_posts_the_delivery_labelled_in_indonesian() {
     let world = World::new();
     world.put("Puskesmas Ubung/2026-12-17/IMG_0001.jpg", "red-8x6.jpg");

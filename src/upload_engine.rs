@@ -157,6 +157,15 @@ pub struct CustomerNameWarning {
     pub existing_title: String,
 }
 
+/// Identity and similarity warnings without reading Proof Photo content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityAttentionScan {
+    pub identity_warnings: Vec<IdentityWarning>,
+    pub customer_name_warnings: Vec<CustomerNameWarning>,
+    pub identity_candidates: Vec<CustomerPost>,
+    pub customer_name_warning_error: Option<EngineError>,
+}
+
 /// One Delivery: its Pending Photos and the photos already uploaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryScan {
@@ -206,9 +215,7 @@ impl UploadEngine {
         let mut deliveries = Vec::new();
         let folder_scan = self.scan_folders()?;
         let customer_names = folder_scan.customers.clone();
-        let identity_warnings = ledger
-            .reconcile_customers(&self.proof_folder, &customer_names)
-            .map_err(|e| self.ledger_error(&e))?;
+        let attention = self.identity_attention_for(&ledger, &customer_names)?;
         for folder in folder_scan.deliveries {
             let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
             for photo in hash_photos(&folder)? {
@@ -234,8 +241,42 @@ impl UploadEngine {
                 customer_post_url,
             });
         }
+        let IdentityAttentionScan {
+            identity_warnings,
+            customer_name_warnings,
+            identity_candidates,
+            customer_name_warning_error,
+        } = attention;
+        Ok(ProofFolderScan {
+            deliveries,
+            customer_names,
+            unplaced_photos: folder_scan.unplaced_photos,
+            customer_name_warnings,
+            identity_warnings,
+            identity_candidates,
+            customer_name_warning_error,
+        })
+    }
+
+    /// Checks Customer links and name similarities without hashing Proof Photos.
+    pub fn scan_identity_attention(&self) -> Result<IdentityAttentionScan, EngineError> {
+        let ledger = self.open_ledger()?;
+        let customers = proof_folder::customer_names(&self.proof_folder).map_err(|e| {
+            EngineError::io(keys::ERROR_PROOF_FOLDER_UNREADABLE, &self.proof_folder, &e)
+        })?;
+        self.identity_attention_for(&ledger, &customers)
+    }
+
+    fn identity_attention_for(
+        &self,
+        ledger: &UploadLedger,
+        customers: &[String],
+    ) -> Result<IdentityAttentionScan, EngineError> {
+        let identity_warnings = ledger
+            .reconcile_customers(&self.proof_folder, customers)
+            .map_err(|e| self.ledger_error(&e))?;
         let (warnings, identity_candidates, customer_name_warning_error) =
-            self.customer_name_warnings(&customer_names);
+            self.customer_name_warnings(customers);
         let mut customer_name_warnings = Vec::new();
         for warning in warnings {
             if !identity_candidates
@@ -252,12 +293,9 @@ impl UploadEngine {
                 customer_name_warnings.push(warning);
             }
         }
-        Ok(ProofFolderScan {
-            deliveries,
-            customer_names,
-            unplaced_photos: folder_scan.unplaced_photos,
-            customer_name_warnings,
+        Ok(IdentityAttentionScan {
             identity_warnings,
+            customer_name_warnings,
             identity_candidates,
             customer_name_warning_error,
         })
@@ -712,7 +750,7 @@ fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError>
         .collect()
 }
 
-/// Case- and whitespace-insensitive Customer comparison used for identity warnings.
+/// Case- and whitespace-insensitive Customer similarity key used for identity warnings.
 pub fn normalize_customer(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_whitespace())

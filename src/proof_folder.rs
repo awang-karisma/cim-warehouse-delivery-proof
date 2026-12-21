@@ -43,6 +43,14 @@ pub struct FolderScan {
     pub unplaced_photos: Vec<UnplacedPhoto>,
 }
 
+/// Visible Customer directories without walking Deliveries or reading photos.
+pub(crate) fn customer_names(proof_folder: &Path) -> io::Result<Vec<String>> {
+    Ok(visible_entries(proof_folder)?
+        .into_iter()
+        .filter_map(|(name, path)| path.is_dir().then_some(name))
+        .collect())
+}
+
 /// Scans valid Delivery Folders and reports all other visible photos.
 pub fn scan(proof_folder: &Path, today: Date) -> io::Result<FolderScan> {
     let mut result = FolderScan {

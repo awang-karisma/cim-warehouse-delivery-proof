@@ -261,7 +261,6 @@ pub fn status_tag(status: DeliveryStatus, cx: &App) -> Tag {
 
 pub struct DeliveriesView {
     make_engine: MakeEngine,
-    window: AnyWindowHandle,
     table: Entity<TableState<DeliveriesTable>>,
     customer_filter: Entity<InputState>,
     date_filter: Entity<DatePickerState>,
@@ -313,7 +312,6 @@ impl DeliveriesView {
         ];
         let mut view = Self {
             make_engine,
-            window: window.window_handle(),
             table,
             customer_filter,
             date_filter,
@@ -348,33 +346,33 @@ impl DeliveriesView {
             this.update(cx, |view, cx| {
                 view.scanning = false;
                 match scan {
-                    Ok(scan) => {
-                        let has_new_warning =
-                            scan.identity_warnings.iter().any(|warning| {
-                                view.scan
-                                    .as_ref()
-                                    .is_none_or(|old| !old.identity_warnings.contains(warning))
-                            }) || scan.customer_name_warnings.iter().any(|warning| {
-                                view.scan
-                                    .as_ref()
-                                    .is_none_or(|old| !old.customer_name_warnings.contains(warning))
-                            });
-                        if has_new_warning {
-                            let message = cx.t("identity-attention-notice");
-                            let _ = view.window.update(cx, |_, window, cx| {
-                                crate::shell::notify_attention(&message, window, cx)
-                            });
-                        }
-                        crate::shell::set_identity_attention(
-                            !scan.identity_warnings.is_empty()
-                                || !scan.customer_name_warnings.is_empty(),
+                    Ok(mut scan) => {
+                        crate::shell::update_identity_attention(
+                            Ok(
+                                warehouse_delivery_proof::upload_engine::IdentityAttentionScan {
+                                    identity_warnings: scan.identity_warnings.clone(),
+                                    customer_name_warnings: scan.customer_name_warnings.clone(),
+                                    identity_candidates: scan.identity_candidates.clone(),
+                                    customer_name_warning_error: scan
+                                        .customer_name_warning_error
+                                        .clone(),
+                                },
+                            ),
                             cx,
                         );
+                        if scan.customer_name_warning_error.is_some()
+                            && let Some(old) = &view.scan
+                        {
+                            scan.customer_name_warnings
+                                .clone_from(&old.customer_name_warnings);
+                            scan.identity_candidates
+                                .clone_from(&old.identity_candidates);
+                        }
                         view.scan = Some(scan);
                         view.scan_error = None;
                     }
                     Err(error) => {
-                        view.scan = None;
+                        crate::shell::update_identity_attention(Err(error.clone()), cx);
                         view.scan_error = Some(error.notice().clone());
                     }
                 }

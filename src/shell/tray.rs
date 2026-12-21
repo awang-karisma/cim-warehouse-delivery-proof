@@ -28,6 +28,10 @@ struct Tray {
 
 impl Global for Tray {}
 
+pub(super) fn available(cx: &App) -> bool {
+    cx.try_global::<Tray>().is_some()
+}
+
 /// Creates the tray icon and starts polling its events.
 pub fn start(cx: &mut App) {
     match build(cx) {
