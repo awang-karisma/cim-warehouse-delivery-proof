@@ -11,8 +11,8 @@ mod tray;
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Global, QuitMode, SharedString, TitlebarOptions,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Global, PromptLevel, QuitMode, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, px, size,
 };
 
 use crate::build_info::DISPLAY_NAME;
@@ -47,6 +47,7 @@ pub fn run(options: Options) {
                 preferences_path,
                 last_error: None,
                 upload_problem: None,
+                organizer_attention: false,
             });
             cx.on_window_closed(|cx, closed| {
                 let shell = cx.global_mut::<Shell>();
@@ -57,6 +58,7 @@ pub fn run(options: Options) {
             .detach();
 
             tray::start(cx);
+            refresh_organizer_attention(cx);
             if !options.start_hidden {
                 show_window(cx);
             }
@@ -80,6 +82,7 @@ struct Shell {
     /// missing permission, a deleted Proof Forum…). Shown in the window and
     /// the tray tooltip until a pass succeeds.
     upload_problem: Option<Notice>,
+    organizer_attention: bool,
 }
 
 impl Global for Shell {}
@@ -140,6 +143,48 @@ pub fn set_upload_problem(problem: Option<Notice>, cx: &mut App) {
     shell.upload_problem = problem;
     tray::retranslate(cx);
     cx.refresh_windows();
+}
+
+pub(crate) fn set_organizer_attention(attention: bool, cx: &mut App) {
+    cx.global_mut::<Shell>().organizer_attention = attention;
+    tray::retranslate(cx);
+    cx.refresh_windows();
+}
+
+fn refresh_organizer_attention(cx: &mut App) {
+    use warehouse_delivery_proof::{
+        photo_organizer::{OrganizationSession, held_photos},
+        settings::{Settings, database_path, settings_path},
+        upload_ledger::UploadLedger,
+    };
+    let pending = UploadLedger::open(&database_path())
+        .ok()
+        .is_some_and(|ledger| {
+            held_photos(&ledger).is_ok_and(|held| !held.is_empty())
+                || Settings::load(&settings_path())
+                    .ok()
+                    .and_then(|settings| {
+                        OrganizationSession::load_draft(&settings, &ledger)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some_and(|draft| !draft.failures.is_empty())
+        });
+    set_organizer_attention(pending, cx);
+}
+
+/// Deliver an OS notification, falling back to a modal if delivery fails.
+pub(crate) fn notify_attention(message: &str, window: &mut Window, cx: &mut App) {
+    if let Err(error) = notify_rust::Notification::new()
+        .summary(DISPLAY_NAME)
+        .body(message)
+        .show()
+    {
+        log::warn!("cannot send desktop notification: {error}");
+        // The tray tooltip is persistent status, not a notification channel.
+        let ok = cx.t("intake-attention-ok");
+        drop(window.prompt(PromptLevel::Warning, message, None, &[ok.as_ref()], cx));
+    }
 }
 
 /// The problem that stopped uploads, translated, for the window and tray.

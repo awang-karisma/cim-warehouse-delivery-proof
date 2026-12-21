@@ -9,7 +9,8 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use warehouse_delivery_proof::photo_organizer::{
-    OrganizationSession, PhotoWarning, known_customers, scan_intake, validate_folders,
+    HeldPhoto, HoldReason, OrganizationSession, PhotoWarning, held_photos, known_customers,
+    scan_intake, validate_folders,
 };
 use warehouse_delivery_proof::settings::{
     PhotoIntakeSettings, Settings, database_path, settings_path,
@@ -20,6 +21,15 @@ use crate::i18n::Message;
 use crate::shell::Translate;
 
 const PHOTO_ROW_HEIGHT: f32 = 32.;
+
+fn hold_reason_key(reason: &HoldReason) -> &'static str {
+    match reason {
+        HoldReason::MissingDate => "intake-reason-date",
+        HoldReason::MetadataConflict => "intake-reason-conflict",
+        HoldReason::UnknownCustomer => "intake-reason-customer",
+        HoldReason::ManualHold => "intake-reason-manual",
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Folder {
@@ -56,11 +66,13 @@ pub(crate) struct PhotoOrganizerView {
     error: Option<String>,
     final_review: bool,
     checked_customer: String,
+    held_notices: Vec<HeldPhoto>,
+    duplicate_results: Vec<(PathBuf, PathBuf)>,
 }
 
 impl PhotoOrganizerView {
     pub fn new() -> Self {
-        let (folders, folder_error, review) = match Settings::load(&settings_path()) {
+        let (folders, mut folder_error, review) = match Settings::load(&settings_path()) {
             Ok(settings) => {
                 let review = UploadLedger::open(&database_path())
                     .map_err(|e| e.to_string())
@@ -70,6 +82,15 @@ impl PhotoOrganizerView {
             }
             Err(error) => (None, Some(Message::from(error.notice())), None),
         };
+        let held_notices =
+            match UploadLedger::open(&database_path()).and_then(|ledger| held_photos(&ledger)) {
+                Ok(held) => held,
+                Err(error) => {
+                    folder_error =
+                        Some(Message::new("intake-session-error").arg("detail", error.to_string()));
+                    Vec::new()
+                }
+            };
         Self {
             folders,
             picking: false,
@@ -82,6 +103,8 @@ impl PhotoOrganizerView {
             error: None,
             final_review: false,
             checked_customer: String::new(),
+            held_notices,
+            duplicate_results: Vec::new(),
         }
     }
 
@@ -389,6 +412,34 @@ impl PhotoOrganizerView {
         else {
             return section;
         };
+        for duplicate in &session.duplicates {
+            section = section.child(Label::new(
+                cx.message(
+                    &Message::new("intake-duplicate-result")
+                        .arg("duplicate", duplicate.path.display().to_string())
+                        .arg("retained", duplicate.retained.display().to_string()),
+                ),
+            ));
+        }
+        for held in &session.held {
+            section = section.child(Label::new(format!(
+                "{}: {} ({})",
+                cx.t("intake-to-hold"),
+                held.photo.path.display(),
+                cx.t(hold_reason_key(&held.reason))
+            )));
+        }
+        for failure in &session.failures {
+            section = section.child(
+                Label::new(format!(
+                    "{}: {}: {}",
+                    cx.t("intake-move-failure"),
+                    failure.path.display(),
+                    failure.error
+                ))
+                .text_color(cx.theme().danger),
+            );
+        }
         section = section
             .child(Label::new(cx.t("intake-customer-input")))
             .child(Input::new(customer).small())
@@ -445,6 +496,19 @@ impl PhotoOrganizerView {
                     .unwrap_or("—")
             );
             let mut row = v_flex().gap_1().child(Label::new(summary));
+            row = row.child(
+                Button::new(("intake-hold-group", index))
+                    .small()
+                    .label(cx.t("intake-hold-group"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(Ok(session)) = &mut view.review {
+                            view.error = session.hold_group(index).err();
+                        }
+                        view.save_draft();
+                        view.final_review = false;
+                        cx.notify();
+                    })),
+            );
             for (candidate_index, candidate) in session.customers.iter().enumerate() {
                 let candidate = candidate.clone();
                 row = row.child(
@@ -568,6 +632,19 @@ impl PhotoOrganizerView {
                 let mut photo_row = v_flex()
                     .gap_1()
                     .child(Label::new(photo.path.to_string_lossy().into_owned()));
+                photo_row = photo_row.child(
+                    Button::new(("intake-hold-photo", index * 100000 + photo_index))
+                        .small()
+                        .label(cx.t("intake-hold-photo"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(Ok(session)) = &mut view.review {
+                                view.error = session.hold_photo(index, photo_index).err();
+                            }
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                );
                 if photo_index > 0 {
                     photo_row = photo_row.child(
                         Button::new(("intake-split", index * 100000 + photo_index))
@@ -642,33 +719,52 @@ impl PhotoOrganizerView {
                 .child(
                     Button::new("intake-confirm-session")
                         .label(cx.t("intake-confirm-session"))
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .on_click(cx.listener(|view, _, window, cx| {
                             let result = (|| {
                                 let settings = Settings::load(&settings_path())
                                     .map_err(|error| error.to_string())?;
                                 let mut ledger = UploadLedger::open(&database_path())
                                     .map_err(|error| error.to_string())?;
                                 let Some(Ok(session)) = &mut view.review else {
-                                    return Ok(String::new());
+                                    return Err("No session".to_string());
                                 };
                                 let result = session.confirm(&settings, &mut ledger)?;
-                                Ok::<_, String>(
-                                    result
-                                        .failures
-                                        .iter()
-                                        .map(|failure| {
-                                            format!("{}: {}", failure.path.display(), failure.error)
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join("\n"),
-                                )
+                                let held =
+                                    held_photos(&ledger).map_err(|error| error.to_string())?;
+                                Ok::<_, String>((result, held))
                             })();
                             match result {
-                                Ok(errors) if errors.is_empty() => {
-                                    view.review = None;
-                                    view.error = None;
+                                Ok((result, held)) => {
+                                    view.duplicate_results = result
+                                        .duplicates
+                                        .into_iter()
+                                        .map(|d| (d.path, d.retained))
+                                        .collect();
+                                    view.held_notices = held;
+                                    let attention = !view.held_notices.is_empty()
+                                        || !result.failures.is_empty();
+                                    crate::shell::set_organizer_attention(attention, cx);
+                                    if attention {
+                                        let message = cx.t("intake-attention-notice");
+                                        crate::shell::notify_attention(&message, window, cx);
+                                    }
+                                    if result.failures.is_empty() {
+                                        view.review = None;
+                                        view.error = None;
+                                    } else {
+                                        view.error = Some(
+                                            result
+                                                .failures
+                                                .iter()
+                                                .map(|f| {
+                                                    format!("{}: {}", f.path.display(), f.error)
+                                                })
+                                                .collect::<Vec<_>>()
+                                                .join("\n"),
+                                        );
+                                    }
                                 }
-                                Ok(errors) | Err(errors) => view.error = Some(errors),
+                                Err(error) => view.error = Some(error),
                             }
                             view.final_review = false;
                             cx.notify();
@@ -765,6 +861,24 @@ impl Render for PhotoOrganizerView {
         GroupBox::new()
             .title(Label::new(cx.t("intake-heading")))
             .child(folders)
+            .children(self.held_notices.iter().map(|held| {
+                Label::new(format!(
+                    "{}: {} ({})",
+                    cx.t("intake-held-notice"),
+                    if held.moved { &held.path } else { &held.source }.display(),
+                    cx.t(hold_reason_key(&held.reason))
+                ))
+                .text_color(cx.theme().danger)
+            }))
+            .children(self.duplicate_results.iter().map(|(duplicate, retained)| {
+                Label::new(
+                    cx.message(
+                        &Message::new("intake-duplicate-result")
+                            .arg("duplicate", duplicate.display().to_string())
+                            .arg("retained", retained.display().to_string()),
+                    ),
+                )
+            }))
             .children(
                 self.folder_error
                     .as_ref()

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use jiff::civil::{Date, DateTime};
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::upload_ledger::UploadLedger;
 use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
@@ -15,6 +16,7 @@ pub struct IntakeReview {
     /// Paths relative to the configured Photo Intake Folder, sorted by path.
     pub photos: Vec<PathBuf>,
     pub groups: Vec<PhotoReviewGroup>,
+    pub duplicates: Vec<DuplicatePhoto>,
 }
 
 #[derive(Debug)]
@@ -39,12 +41,63 @@ pub enum PhotoWarning {
     MetadataConflict,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DuplicatePhoto {
+    pub path: PathBuf,
+    pub retained: PathBuf,
+    pub hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldReason {
+    MissingDate,
+    MetadataConflict,
+    UnknownCustomer,
+    ManualHold,
+}
+
+#[derive(Debug)]
+pub struct HeldPhoto {
+    pub source: PathBuf,
+    pub path: PathBuf,
+    pub reason: HoldReason,
+    pub moved: bool,
+}
+
+pub fn held_photos(ledger: &UploadLedger) -> io::Result<Vec<HeldPhoto>> {
+    ledger
+        .held_photo_rows()?
+        .into_iter()
+        .map(|(source, path, reason, moved)| {
+            let reason = serde_json::from_str(&reason).map_err(io::Error::other)?;
+            Ok(HeldPhoto {
+                source: source.into(),
+                path: path.into(),
+                reason,
+                moved,
+            })
+        })
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PendingHold {
+    pub photo: ReviewPhoto,
+    pub reason: HoldReason,
+}
+
 /// An editable review. No files move until the session is confirmed.
 #[derive(Serialize, Deserialize)]
 pub struct OrganizationSession {
     pub groups: Vec<OrganizationGroup>,
     pub session_staff: Option<String>,
     pub customers: Vec<String>,
+    #[serde(default)]
+    pub duplicates: Vec<DuplicatePhoto>,
+    #[serde(default)]
+    pub held: Vec<PendingHold>,
+    #[serde(default)]
+    pub failures: Vec<MoveFailure>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,9 +110,11 @@ pub struct OrganizationGroup {
 
 pub struct Confirmation {
     pub moved: Vec<PathBuf>,
+    pub duplicates: Vec<DuplicatePhoto>,
     pub failures: Vec<MoveFailure>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MoveFailure {
     pub path: PathBuf,
     pub error: String,
@@ -191,6 +246,89 @@ fn move_without_clobber(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn quarantine_destination(
+    settings: &Settings,
+    intake: &Intake,
+    folder: Option<&Path>,
+    relative: &Path,
+) -> io::Result<PathBuf> {
+    let folder = folder.ok_or_else(|| io::Error::other("Quarantine folder is not configured"))?;
+    reject_redirected_ancestors(folder)?;
+    fs::create_dir_all(folder)?;
+    let current = Intake::new(settings, Directory::open(&intake.root.path)?)
+        .map_err(|notice| io::Error::other(notice.key))?;
+    current
+        .check_boundaries()
+        .map_err(|notice| io::Error::other(notice.key))?;
+    let output = Directory::open(folder)?;
+    if let (Some(duplicates), Some(holding)) = (&current.duplicates, &current.holding)
+        && (duplicates
+            .contains(holding)
+            .map_err(|n| io::Error::other(n.key))?
+            || holding
+                .contains(duplicates)
+                .map_err(|n| io::Error::other(n.key))?)
+    {
+        return Err(io::Error::other("Quarantine folders overlap"));
+    }
+    if let Some(proof) = &current.proof
+        && (proof
+            .contains(&output)
+            .map_err(|n| io::Error::other(n.key))?
+            || output
+                .contains(proof)
+                .map_err(|n| io::Error::other(n.key))?)
+    {
+        return Err(io::Error::other("Quarantine folder overlaps Proof Folder"));
+    }
+    for other in current.outputs() {
+        if other.id != output.id
+            && (other
+                .contains(&output)
+                .map_err(|n| io::Error::other(n.key))?
+                || output
+                    .contains(other)
+                    .map_err(|n| io::Error::other(n.key))?)
+        {
+            return Err(io::Error::other("Quarantine folders overlap"));
+        }
+    }
+    let destination = output.path.join(relative);
+    let parent = destination
+        .parent()
+        .ok_or_else(|| io::Error::other("Invalid photo path"))?;
+    reject_redirected_ancestors(parent)?;
+    fs::create_dir_all(parent)?;
+    reject_redirected_ancestors(parent)?;
+    Ok(destination)
+}
+
+fn file_hash(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::io::Read;
+    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut left, mut right) = ([0u8; 16384], [0u8; 16384]);
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 impl OrganizationSession {
     fn draft_key(settings: &Settings) -> Result<(String, String), String> {
         let intake = settings
@@ -234,8 +372,20 @@ impl OrganizationSession {
             .delete_organization_draft(&intake, &proof)
             .map_err(|error| error.to_string())
     }
-    pub fn new(review: IntakeReview, customers: Vec<String>) -> Self {
+    pub fn new(mut review: IntakeReview, customers: Vec<String>) -> Self {
+        let duplicates = review.duplicates;
+        let duplicate_paths: std::collections::HashSet<_> =
+            duplicates.iter().map(|duplicate| &duplicate.path).collect();
+        for group in &mut review.groups {
+            group
+                .photos
+                .retain(|photo| !duplicate_paths.contains(&photo.path));
+        }
+        review.groups.retain(|group| !group.photos.is_empty());
         Self {
+            failures: Vec::new(),
+            held: Vec::new(),
+            duplicates,
             groups: review
                 .groups
                 .into_iter()
@@ -301,6 +451,41 @@ impl OrganizationSession {
         self.groups[to].photos.push(photo);
         if self.groups[from].photos.is_empty() {
             self.groups.remove(from);
+        }
+        Ok(())
+    }
+
+    pub fn hold_photo(&mut self, group: usize, photo: usize) -> Result<(), String> {
+        if group >= self.groups.len() || photo >= self.groups[group].photos.len() {
+            return Err("Invalid photo or group".into());
+        }
+        let photo = self.groups[group].photos.remove(photo);
+        self.held.push(PendingHold {
+            photo,
+            reason: HoldReason::ManualHold,
+        });
+        if self.groups[group].photos.is_empty() {
+            self.groups.remove(group);
+        }
+        Ok(())
+    }
+
+    pub fn hold_group(&mut self, group: usize) -> Result<(), String> {
+        if group >= self.groups.len() {
+            return Err("Unknown group".into());
+        }
+        let group = self.groups.remove(group);
+        for photo in group.photos {
+            let reason = if group.date.is_none() {
+                HoldReason::MissingDate
+            } else if photo.warnings.contains(&PhotoWarning::MetadataConflict) {
+                HoldReason::MetadataConflict
+            } else if group.customer.is_none() {
+                HoldReason::UnknownCustomer
+            } else {
+                HoldReason::ManualHold
+            };
+            self.held.push(PendingHold { photo, reason });
         }
         Ok(())
     }
@@ -381,10 +566,130 @@ impl OrganizationSession {
                 return Err("Groups for one Delivery have conflicting Responsible Staff".into());
             }
         }
+        self.save_draft(settings, ledger)?;
         let mut result = Confirmation {
             moved: Vec::new(),
             failures: Vec::new(),
+            duplicates: Vec::new(),
         };
+        self.duplicates.retain(|duplicate| {
+            let attempt = (|| -> io::Result<()> {
+                let retained = checked_source(&intake, &duplicate.retained)?;
+                let destination = quarantine_destination(
+                    settings,
+                    &intake,
+                    settings.photo_intake.duplicates_folder.as_deref(),
+                    &duplicate.path,
+                )?;
+                match checked_source(&intake, &duplicate.path) {
+                    Ok(source) => {
+                        if file_hash(&source)? != duplicate.hash || !same_bytes(&source, &retained)?
+                        {
+                            return Err(io::Error::other(
+                                "Duplicate or retained photo changed since review",
+                            ));
+                        }
+                        move_without_clobber(&source, &destination)
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        if file_hash(&destination)? == duplicate.hash
+                            && same_bytes(&destination, &retained)?
+                        {
+                            Ok(())
+                        } else {
+                            Err(io::Error::other(
+                                "Duplicate or retained photo changed since review",
+                            ))
+                        }
+                    }
+                    Err(error) => Err(error),
+                }
+            })();
+            match attempt {
+                Ok(()) => {
+                    result.duplicates.push(duplicate.clone());
+                    false
+                }
+                Err(error) => {
+                    result.failures.push(MoveFailure {
+                        path: duplicate.path.clone(),
+                        error: error.to_string(),
+                    });
+                    true
+                }
+            }
+        });
+        if !self.duplicates.is_empty() {
+            self.failures = result.failures.clone();
+            self.save_draft(settings, ledger)?;
+            return Ok(result);
+        }
+        self.failures.clear();
+        self.save_draft(settings, ledger)?;
+        self.held.retain(|held| {
+            let attempt = (|| -> io::Result<()> {
+                let destination = quarantine_destination(
+                    settings,
+                    &intake,
+                    settings.photo_intake.holding_folder.as_deref(),
+                    &held.photo.path,
+                )?;
+                let source = intake.root.path.join(&held.photo.path);
+                let source_text = source
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Invalid source path"))?;
+                let destination_text = destination
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Invalid holding path"))?;
+                let reason = serde_json::to_string(&held.reason).map_err(io::Error::other)?;
+                match checked_source(&intake, &held.photo.path) {
+                    Ok(source) => {
+                        let hash = file_hash(&source)?;
+                        ledger.record_held_photo(
+                            source_text,
+                            destination_text,
+                            &reason,
+                            &hash,
+                            false,
+                        )?;
+                        move_without_clobber(&source, &destination)?;
+                        ledger.record_held_photo(
+                            source_text,
+                            destination_text,
+                            &reason,
+                            &hash,
+                            true,
+                        )
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        let hash = ledger
+                            .held_photo_hash(source_text, destination_text, &reason)?
+                            .ok_or(error)?;
+                        if file_hash(&destination)? != hash {
+                            return Err(io::Error::other("Held photo changed"));
+                        }
+                        ledger.record_held_photo(
+                            source_text,
+                            destination_text,
+                            &reason,
+                            &hash,
+                            true,
+                        )
+                    }
+                    Err(error) => Err(error),
+                }
+            })();
+            match attempt {
+                Ok(()) => false,
+                Err(error) => {
+                    result.failures.push(MoveFailure {
+                        path: held.photo.path.clone(),
+                        error: error.to_string(),
+                    });
+                    true
+                }
+            }
+        });
         for group in &mut self.groups {
             let customer = group.customer.as_deref().expect("validated Customer");
             let date = group.date.expect("validated date");
@@ -441,7 +746,8 @@ impl OrganizationSession {
             });
         }
         self.groups.retain(|group| !group.photos.is_empty());
-        if self.groups.is_empty() {
+        self.failures = result.failures.clone();
+        if self.groups.is_empty() && self.duplicates.is_empty() && self.held.is_empty() {
             Self::cancel_draft(settings, ledger)?;
         } else {
             self.save_draft(settings, ledger)?;
@@ -698,8 +1004,37 @@ pub fn scan_intake(settings: &Settings) -> Result<Option<IntakeReview>, Notice> 
         }
     }
     photos.sort_unstable();
+    let mut hashes = std::collections::HashMap::<String, Vec<PathBuf>>::new();
+    let mut duplicates = Vec::new();
+    for photo in &photos {
+        let source =
+            checked_source(&intake, photo).map_err(|error| scan_error(&path.join(photo), error))?;
+        let hash = file_hash(&source).map_err(|error| scan_error(&source, error))?;
+        let mut match_path = None;
+        for retained in hashes.get(&hash).into_iter().flatten() {
+            let retained_source = checked_source(&intake, retained)
+                .map_err(|error| scan_error(&path.join(retained), error))?;
+            if same_bytes(&source, &retained_source).map_err(|error| scan_error(&source, error))? {
+                match_path = Some(retained.clone());
+                break;
+            }
+        }
+        if let Some(retained) = match_path {
+            duplicates.push(DuplicatePhoto {
+                path: photo.clone(),
+                retained,
+                hash,
+            });
+        } else {
+            hashes.entry(hash).or_default().push(photo.clone());
+        }
+    }
     let groups = groups(path, &photos, settings.photo_intake.rolling_gap_minutes);
-    Ok(Some(IntakeReview { photos, groups }))
+    Ok(Some(IntakeReview {
+        photos,
+        groups,
+        duplicates,
+    }))
 }
 
 struct Intake {

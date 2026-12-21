@@ -146,6 +146,42 @@ impl UploadLedger {
             .map_err(io_error)
     }
 
+    pub(crate) fn record_held_photo(
+        &self,
+        source: &str,
+        holding: &str,
+        reason: &str,
+        hash: &str,
+        moved: bool,
+    ) -> io::Result<()> {
+        self.connection.execute(
+            "INSERT INTO held_photos (source_path, holding_path, reason, content_hash, moved) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(holding_path) DO UPDATE SET moved = excluded.moved WHERE source_path = excluded.source_path AND reason = excluded.reason AND content_hash = excluded.content_hash AND (held_photos.moved = 0 OR excluded.moved = 1)",
+            (source, holding, reason, hash, moved),
+        ).and_then(|count| if count == 1 { Ok(()) } else { Err(rusqlite::Error::InvalidQuery) }).map_err(io_error)
+    }
+
+    pub(crate) fn held_photo_hash(
+        &self,
+        source: &str,
+        holding: &str,
+        reason: &str,
+    ) -> io::Result<Option<String>> {
+        self.connection.query_row("SELECT content_hash FROM held_photos WHERE source_path = ?1 AND holding_path = ?2 AND reason = ?3", (source, holding, reason), |row| row.get(0)).optional().map_err(io_error)
+    }
+
+    pub(crate) fn held_photo_rows(&self) -> io::Result<Vec<(String, String, String, bool)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT source_path, holding_path, reason, moved FROM held_photos ORDER BY holding_path"
+        ).map_err(io_error)?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(io_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io_error)
+    }
+
     /// Remembers the Customer Post of `customer`.
     pub fn record_customer_post(
         &mut self,

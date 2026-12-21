@@ -72,6 +72,13 @@ pub fn retranslate(cx: &mut App) {
 
 /// The app's name, or why uploads stopped.
 fn tooltip(cx: &App) -> String {
+    if cx.global::<super::Shell>().organizer_attention {
+        let attention = cx.t("intake-attention-notice");
+        return fit_tooltip(&match super::upload_problem(cx) {
+            Some(problem) => format!("{attention} — {problem}"),
+            None => attention.to_string(),
+        });
+    }
     match super::upload_problem(cx) {
         Some(problem) => fit_tooltip(
             &cx.message(

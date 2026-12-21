@@ -32,12 +32,167 @@ fn file(root: &Path, relative: &str) {
 }
 
 #[test]
+fn exact_duplicates_are_separated_before_customer_assignment() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "a/20260101_100000.jpg");
+    file(&intake, "b/20260101_100000.jpg");
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let session = photo_organizer::OrganizationSession::new(review, vec![]);
+    assert_eq!(
+        session.groups.iter().map(|g| g.photos.len()).sum::<usize>(),
+        1
+    );
+    assert_eq!(session.duplicates.len(), 1);
+    assert_eq!(
+        session.duplicates[0].path,
+        Path::new("b/20260101_100000.jpg")
+    );
+    assert_eq!(
+        session.duplicates[0].retained,
+        Path::new("a/20260101_100000.jpg")
+    );
+    assert!(intake.join("b/20260101_100000.jpg").exists());
+}
+
+#[test]
+fn confirmation_preserves_duplicate_and_held_photos_with_reasons() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    settings.photo_intake.duplicates_folder = Some(temp.path().join("duplicates"));
+    settings.photo_intake.holding_folder = Some(temp.path().join("holding"));
+    file(&intake, "a/20260101_100000.jpg");
+    file(&intake, "b/20260101_100000.jpg");
+    fs::write(intake.join("missing.jpg"), b"unknown").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    session.hold_group(1).unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(
+        fs::read(temp.path().join("duplicates/b/20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+    assert_eq!(
+        fs::read(temp.path().join("holding/missing.jpg")).unwrap(),
+        b"unknown"
+    );
+    let held = photo_organizer::held_photos(&ledger).unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].reason, photo_organizer::HoldReason::MissingDate);
+}
+
+#[test]
+fn duplicate_collision_survives_restart_and_can_be_retried() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    let duplicates = temp.path().join("duplicates");
+    settings.photo_intake.duplicates_folder = Some(duplicates.clone());
+    file(&intake, "a/20260101_100000.jpg");
+    file(&intake, "b/20260101_100000.jpg");
+    file(&duplicates, "b/20260101_100000.jpg");
+    fs::write(duplicates.join("b/20260101_100000.jpg"), b"existing").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    assert_eq!(
+        fs::read(duplicates.join("b/20260101_100000.jpg")).unwrap(),
+        b"existing"
+    );
+    assert!(intake.join("a/20260101_100000.jpg").exists());
+    assert!(intake.join("b/20260101_100000.jpg").exists());
+    drop(ledger);
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.failures.len(), 1);
+    fs::remove_file(duplicates.join("b/20260101_100000.jpg")).unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(
+        result.duplicates[0].retained,
+        Path::new("a/20260101_100000.jpg")
+    );
+    assert_eq!(
+        fs::read(duplicates.join("b/20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+}
+
+#[test]
+fn holding_collision_remains_visible_and_retryable_after_restart() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    let holding = temp.path().join("holding");
+    settings.photo_intake.holding_folder = Some(holding.clone());
+    file(&intake, "missing.jpg");
+    file(&holding, "missing.jpg");
+    fs::write(holding.join("missing.jpg"), b"existing").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.hold_group(0).unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(holding.join("missing.jpg")).unwrap(), b"existing");
+    assert_eq!(fs::read(intake.join("missing.jpg")).unwrap(), b"unchanged");
+    assert!(!photo_organizer::held_photos(&ledger).unwrap()[0].moved);
+    drop(ledger);
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.failures.len(), 1);
+    fs::remove_file(holding.join("missing.jpg")).unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert_eq!(fs::read(holding.join("missing.jpg")).unwrap(), b"unchanged");
+    assert!(photo_organizer::held_photos(&ledger).unwrap()[0].moved);
+}
+
+#[test]
 fn staff_can_review_split_merge_and_reassign_without_moving_photos() {
     let (temp, settings) = fixture();
     let intake = temp.path().join("intake");
     file(&intake, "20260101_100000.jpg");
     file(&intake, "20260101_100100.jpg");
     file(&intake, "20260101_120000.jpg");
+    fs::write(intake.join("20260101_100100.jpg"), b"other 1").unwrap();
+    fs::write(intake.join("20260101_120000.jpg"), b"other 2").unwrap();
     let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
     let mut session =
         photo_organizer::OrganizationSession::new(review, vec!["Puskesmas Ubung".into()]);
@@ -118,6 +273,7 @@ fn confirmation_merges_groups_and_persists_responsible_staff() {
     let intake = temp.path().join("intake");
     file(&intake, "20260101_100000.jpg");
     file(&intake, "20260101_120000.jpg");
+    fs::write(intake.join("20260101_120000.jpg"), b"other").unwrap();
     let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
     let mut session = photo_organizer::OrganizationSession::new(review, vec!["Customer".into()]);
     session.session_staff = Some("Ayu".into());
@@ -135,7 +291,7 @@ fn confirmation_merges_groups_and_persists_responsible_staff() {
     );
     assert_eq!(
         fs::read(delivery.join("20260101_120000.jpg")).unwrap(),
-        b"unchanged"
+        b"other"
     );
     assert!(!intake.join("20260101_100000.jpg").exists());
     assert!(!temp.path().join("proof/Customer/.metadata").exists());
@@ -241,6 +397,7 @@ fn incomplete_review_never_moves_and_explicit_new_customer_is_distinct() {
     let intake = temp.path().join("intake");
     file(&intake, "20260101_100000.jpg");
     file(&intake, "missing.jpg");
+    fs::write(intake.join("missing.jpg"), b"other").unwrap();
     let mut session = photo_organizer::OrganizationSession::new(
         photo_organizer::scan_intake(&settings).unwrap().unwrap(),
         vec!["Customer A".into()],
@@ -260,6 +417,7 @@ fn per_delivery_override_survives_reopening() {
     let intake = temp.path().join("intake");
     file(&intake, "20260101_100000.jpg");
     file(&intake, "20260102_100000.jpg");
+    fs::write(intake.join("20260102_100000.jpg"), b"other").unwrap();
     let mut session = photo_organizer::OrganizationSession::new(
         photo_organizer::scan_intake(&settings).unwrap().unwrap(),
         vec!["Customer".into()],
