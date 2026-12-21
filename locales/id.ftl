@@ -239,3 +239,6 @@ intake-reason-customer = Pelanggan tidak diketahui
 intake-reason-manual = Ditahan secara manual
 intake-duplicate-result = Duplikat persis { $duplicate }; disimpan { $retained }
 intake-attention-notice = Pengelompokan foto memerlukan perhatian.
+intake-held-menu = Tinjau Foto Ditahan
+intake-new-menu = Foto masuk baru
+intake-held-start = Tinjau foto terpilih

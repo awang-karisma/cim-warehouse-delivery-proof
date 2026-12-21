@@ -88,6 +88,78 @@ fn confirmation_preserves_duplicate_and_held_photos_with_reasons() {
 }
 
 #[test]
+fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    let holding = temp.path().join("holding");
+    settings.photo_intake.holding_folder = Some(holding.clone());
+    file(&intake, "missing-a.jpg");
+    fs::write(intake.join("missing-b.jpg"), b"other").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let mut initial = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    initial.hold_group(0).unwrap();
+    assert!(
+        initial
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    let held = photo_organizer::held_photos(&ledger).unwrap();
+    assert_eq!(held.len(), 2);
+    let selected = vec![held[0].path.clone()];
+    let review =
+        photo_organizer::OrganizationSession::from_held(&settings, &ledger, &selected).unwrap();
+    review.save_draft(&settings, &ledger).unwrap();
+    drop(review);
+    let mut review = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert!(selected[0].exists());
+    photo_organizer::OrganizationSession::cancel_draft(&settings, &ledger).unwrap();
+    assert!(selected[0].exists());
+    review.groups[0].date = Some("2026-01-01".parse().unwrap());
+    review.create_customer(0, "Customer").unwrap();
+    let destination = settings
+        .proof_folder
+        .join("Customer/2026-01-01/missing-a.jpg");
+    file(&settings.proof_folder, "Customer/2026-01-01/missing-a.jpg");
+    assert_eq!(
+        review
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    assert!(selected[0].exists());
+    fs::remove_file(&destination).unwrap();
+    let mut review = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert!(
+        review
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert_eq!(fs::read(destination).unwrap(), b"unchanged");
+    assert!(!selected[0].exists());
+    let remaining = photo_organizer::held_photos(&ledger).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(
+        remaining[0].reason,
+        photo_organizer::HoldReason::MissingDate
+    );
+    assert!(remaining[0].path.exists());
+}
+
+#[test]
 fn duplicate_collision_survives_restart_and_can_be_retried() {
     use warehouse_delivery_proof::upload_ledger::UploadLedger;
     let (temp, mut settings) = fixture();

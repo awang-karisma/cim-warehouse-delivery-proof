@@ -215,6 +215,12 @@ impl UploadLedger {
             .collect::<Result<Vec<_>, _>>()
             .map_err(io_error)
     }
+    pub(crate) fn remove_held_photo(&self, path: &str) -> io::Result<()> {
+        self.connection
+            .execute("DELETE FROM held_photos WHERE holding_path = ?1", [path])
+            .map(drop)
+            .map_err(io_error)
+    }
 
     /// Remembers the Customer Post of `customer`.
     pub fn record_customer_post(

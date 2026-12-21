@@ -260,3 +260,6 @@ intake-reason-customer = Unknown Customer
 intake-reason-manual = Manual hold
 intake-duplicate-result = Exact duplicate { $duplicate }; retained { $retained }
 intake-attention-notice = Photo organization needs attention.
+intake-held-menu = Review Held Photos
+intake-new-menu = New intake
+intake-held-start = Review selected photos

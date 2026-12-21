@@ -68,6 +68,8 @@ pub(crate) struct PhotoOrganizerView {
     checked_customer: String,
     held_notices: Vec<HeldPhoto>,
     duplicate_results: Vec<(PathBuf, PathBuf)>,
+    held_menu: bool,
+    held_selection: std::collections::HashSet<PathBuf>,
 }
 
 impl PhotoOrganizerView {
@@ -105,6 +107,8 @@ impl PhotoOrganizerView {
             checked_customer: String::new(),
             held_notices,
             duplicate_results: Vec::new(),
+            held_menu: false,
+            held_selection: Default::default(),
         }
     }
 
@@ -238,6 +242,61 @@ impl PhotoOrganizerView {
             .ok();
         })
         .detach();
+    }
+
+    fn held_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.scanning || self.picking || matches!(&self.review, Some(Ok(_)));
+        let mut section = v_flex().gap_2().child(Label::new(cx.t("intake-held-menu")));
+        for (index, held) in self.held_notices.iter().enumerate() {
+            let path = held.path.clone();
+            let selected = self.held_selection.contains(&path);
+            let text = format!(
+                "{}: {} ({})",
+                if selected { "☑" } else { "☐" },
+                if held.moved { &held.path } else { &held.source }.display(),
+                cx.t(hold_reason_key(&held.reason))
+            );
+            section = section.child(
+                Button::new(("held-select", index))
+                    .label(text)
+                    .disabled(busy || !held.moved)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if !view.held_selection.remove(&path) {
+                            view.held_selection.insert(path.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        section.child(
+            Button::new("held-start")
+                .label(cx.t("intake-held-start"))
+                .disabled(busy || self.held_selection.is_empty())
+                .on_click(cx.listener(|view, _, _, cx| {
+                    let result = Settings::load(&settings_path())
+                        .map_err(|e| e.to_string())
+                        .and_then(|settings| {
+                            let ledger =
+                                UploadLedger::open(&database_path()).map_err(|e| e.to_string())?;
+                            let selected: Vec<_> = view.held_selection.iter().cloned().collect();
+                            OrganizationSession::from_held(&settings, &ledger, &selected)
+                        });
+                    match result {
+                        Ok(session) => {
+                            view.review = Some(Ok(session));
+                            view.folder_error = None;
+                            view.error = None;
+                            view.held_selection.clear();
+                            view.save_draft();
+                        }
+                        Err(error) => {
+                            view.folder_error =
+                                Some(Message::new("intake-session-error").arg("detail", error))
+                        }
+                    }
+                    cx.notify();
+                })),
+        )
     }
 
     fn review_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -861,15 +920,20 @@ impl Render for PhotoOrganizerView {
         GroupBox::new()
             .title(Label::new(cx.t("intake-heading")))
             .child(folders)
-            .children(self.held_notices.iter().map(|held| {
-                Label::new(format!(
-                    "{}: {} ({})",
-                    cx.t("intake-held-notice"),
-                    if held.moved { &held.path } else { &held.source }.display(),
-                    cx.t(hold_reason_key(&held.reason))
-                ))
-                .text_color(cx.theme().danger)
-            }))
+            .child(
+                Button::new("intake-toggle-held")
+                    .label(cx.t(if self.held_menu {
+                        "intake-new-menu"
+                    } else {
+                        "intake-held-menu"
+                    }))
+                    .disabled(busy)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.held_menu = !view.held_menu;
+                        cx.notify();
+                    })),
+            )
+            .when(self.held_menu, |group| group.child(self.held_section(cx)))
             .children(self.duplicate_results.iter().map(|(duplicate, retained)| {
                 Label::new(
                     cx.message(
@@ -884,7 +948,9 @@ impl Render for PhotoOrganizerView {
                     .as_ref()
                     .map(|error| Label::new(cx.message(error)).text_color(cx.theme().danger)),
             )
-            .child(self.review_section(cx))
+            .when(!self.held_menu || self.review.is_some(), |group| {
+                group.child(self.review_section(cx))
+            })
             .child(self.session_controls(cx))
     }
 }

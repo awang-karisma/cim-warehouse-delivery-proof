@@ -100,6 +100,10 @@ pub struct OrganizationSession {
     pub failures: Vec<MoveFailure>,
     #[serde(default)]
     created_customer_similarities: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default)]
+    holding_root: Option<PathBuf>,
+    #[serde(default)]
+    held_hashes: std::collections::HashMap<PathBuf, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -212,6 +216,23 @@ fn checked_source(intake: &Intake, relative: &Path) -> io::Result<PathBuf> {
     }
     if !fs::symlink_metadata(&path)?.is_file() {
         return Err(io::Error::other("Invalid intake photo"));
+    }
+    Ok(path)
+}
+
+fn checked_held_source(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(io::Error::other("Invalid held path"));
+        };
+        path.push(name);
+        if fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            return Err(io::Error::other("Redirected held path"));
+        }
+    }
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(io::Error::other("Invalid held photo"));
     }
     Ok(path)
 }
@@ -401,7 +422,70 @@ impl OrganizationSession {
             session_staff: None,
             customers,
             created_customer_similarities: Default::default(),
+            holding_root: None,
+            held_hashes: Default::default(),
         }
+    }
+
+    /// Start a deliberate review of recorded, successfully held photos.
+    pub fn from_held(
+        settings: &Settings,
+        ledger: &UploadLedger,
+        selected: &[PathBuf],
+    ) -> Result<Self, String> {
+        if selected.is_empty() {
+            return Err("Select at least one held photo".into());
+        }
+        let folder = settings
+            .photo_intake
+            .holding_folder
+            .as_deref()
+            .ok_or("Photo Holding Folder is not configured")?;
+        reject_redirected_ancestors(folder).map_err(|e| e.to_string())?;
+        let root = Directory::open(folder).map_err(|e| e.to_string())?.path;
+        let records = held_photos(ledger).map_err(|e| e.to_string())?;
+        let mut photos = Vec::new();
+        let mut hashes = std::collections::HashMap::new();
+        for path in selected {
+            let record = records
+                .iter()
+                .find(|r| r.moved && &r.path == path)
+                .ok_or("Unknown held photo")?;
+            let relative = path
+                .strip_prefix(&root)
+                .map_err(|_| "Held photo is outside the configured folder")?
+                .to_owned();
+            let source = checked_held_source(&root, &relative).map_err(|e| e.to_string())?;
+            let reason = serde_json::to_string(&record.reason).map_err(|e| e.to_string())?;
+            let hash = ledger
+                .held_photo_hash(
+                    record.source.to_str().ok_or("Invalid source path")?,
+                    path.to_str().ok_or("Invalid holding path")?,
+                    &reason,
+                )
+                .map_err(|e| e.to_string())?
+                .ok_or("Unknown held photo")?;
+            if file_hash(&source).map_err(|e| e.to_string())? != hash {
+                return Err("Held photo changed".into());
+            }
+            if hashes.insert(relative.clone(), hash).is_some() {
+                return Err("Photo selected twice".into());
+            }
+            photos.push(relative);
+        }
+        photos.sort_unstable();
+        let review = IntakeReview {
+            groups: groups(&root, &photos, settings.photo_intake.rolling_gap_minutes),
+            photos,
+            duplicates: Vec::new(),
+        };
+        let mut session = Self::new(
+            review,
+            known_customers(settings).map_err(|e| e.to_string())?,
+        );
+        session.holding_root = Some(root);
+        session.held_hashes = hashes;
+        Ok(session)
     }
 
     pub fn split(&mut self, group: usize, at: usize) -> Result<(), String> {
@@ -633,6 +717,9 @@ impl OrganizationSession {
         self.failures.clear();
         self.save_draft(settings, ledger)?;
         self.held.retain(|held| {
+            if self.holding_root.is_some() {
+                return false;
+            }
             let attempt = (|| -> io::Result<()> {
                 let destination = quarantine_destination(
                     settings,
@@ -696,6 +783,7 @@ impl OrganizationSession {
                 }
             }
         });
+        let holding_root = self.holding_root.as_ref();
         for group in &mut self.groups {
             let customer = group.customer.as_deref().expect("validated Customer");
             let date = group.date.expect("validated date");
@@ -732,13 +820,49 @@ impl OrganizationSession {
             })();
             group.photos.retain(|photo| {
                 let attempt = match &prepare {
-                    Ok(()) => checked_source(&intake, &photo.path).and_then(|source| {
+                    Ok(()) => (|| {
                         let name = photo
                             .path
                             .file_name()
                             .ok_or_else(|| io::Error::other("Invalid photo name"))?;
-                        move_without_clobber(&source, &delivery.join(name))
-                    }),
+                        let destination = delivery.join(name);
+                        if let Some(root) = holding_root {
+                            let configured =
+                                settings.photo_intake.holding_folder.as_deref().ok_or_else(
+                                    || io::Error::other("Photo Holding Folder is not configured"),
+                                )?;
+                            reject_redirected_ancestors(configured)?;
+                            if Directory::open(configured)?.path != *root {
+                                return Err(io::Error::other("Photo Holding Folder changed"));
+                            }
+                            let hash = self
+                                .held_hashes
+                                .get(&photo.path)
+                                .ok_or_else(|| io::Error::other("Unknown held photo"))?;
+                            match checked_held_source(root, &photo.path) {
+                                Ok(source) => {
+                                    if file_hash(&source)? != *hash {
+                                        return Err(io::Error::other("Held photo changed"));
+                                    }
+                                    move_without_clobber(&source, &destination)?;
+                                }
+                                Err(error)
+                                    if error.kind() == io::ErrorKind::NotFound
+                                        && file_hash(&destination)
+                                            .is_ok_and(|actual| actual == *hash) => {}
+                                Err(error) => return Err(error),
+                            }
+                            ledger.remove_held_photo(
+                                root.join(&photo.path)
+                                    .to_str()
+                                    .ok_or_else(|| io::Error::other("Invalid holding path"))?,
+                            )?;
+                            Ok(())
+                        } else {
+                            let source = checked_source(&intake, &photo.path)?;
+                            move_without_clobber(&source, &destination)
+                        }
+                    })(),
                     Err(error) => Err(io::Error::other(error.to_string())),
                 };
                 match attempt {
