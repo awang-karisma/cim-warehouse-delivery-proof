@@ -84,9 +84,14 @@ fn passes_uploads_and_errors_are_logged_in_english_without_the_token() {
     let discord = DiscordProofForum::new(TOKEN, "1300000000000000000", "1300000000000000009")
         .with_transport(transport.clone())
         .with_sleep(Arc::new(|_| {}));
-    // Fresh ledger, so the engine has to ask Discord for the Customer Post.
+    // A fresh folder and ledger have no Customer identity or upload history.
+    let other_proof_folder = tempfile::tempdir().unwrap();
+    put(
+        other_proof_folder.path(),
+        "Puskesmas Ubung/2026-12-17/IMG_0001.jpg",
+    );
     UploadEngine::new(
-        proof_folder.path(),
+        other_proof_folder.path(),
         Arc::new(discord),
         data_folder.path().join("other-ledger.json"),
         Arc::new(FixedClock(date(2026, 12, 18))),
