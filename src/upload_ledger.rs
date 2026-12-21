@@ -194,6 +194,18 @@ impl UploadLedger {
         ).and_then(|count| if count == 1 { Ok(()) } else { Err(rusqlite::Error::InvalidQuery) }).map_err(io_error)
     }
 
+    pub(crate) fn update_held_reason(
+        &self,
+        holding: &str,
+        hash: &str,
+        reason: &str,
+    ) -> io::Result<()> {
+        self.connection.execute(
+            "UPDATE held_photos SET reason = ?3 WHERE holding_path = ?1 AND content_hash = ?2 AND moved = 1",
+            (holding, hash, reason),
+        ).and_then(|count| if count == 1 { Ok(()) } else { Err(rusqlite::Error::InvalidQuery) }).map_err(io_error)
+    }
+
     pub(crate) fn held_photo_hash(
         &self,
         source: &str,

@@ -104,6 +104,14 @@ pub struct OrganizationSession {
     holding_root: Option<PathBuf>,
     #[serde(default)]
     held_hashes: std::collections::HashMap<PathBuf, String>,
+    #[serde(default)]
+    accepted_moves: std::collections::HashMap<PathBuf, AcceptedMove>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AcceptedMove {
+    destination: PathBuf,
+    hash: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -333,6 +341,10 @@ fn file_hash(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+fn destination_matches(path: &Path, hash: &str) -> io::Result<bool> {
+    Ok(fs::symlink_metadata(path)?.file_type().is_file() && file_hash(path)? == hash)
+}
+
 fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     use std::io::Read;
     let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
@@ -424,6 +436,7 @@ impl OrganizationSession {
             created_customer_similarities: Default::default(),
             holding_root: None,
             held_hashes: Default::default(),
+            accepted_moves: Default::default(),
         }
     }
 
@@ -656,6 +669,43 @@ impl OrganizationSession {
                 return Err("Groups for one Delivery have conflicting Responsible Staff".into());
             }
         }
+        // Persist the source identity and intended destination before any file moves.
+        // An already occupied destination is never claimed as our own operation.
+        if self.holding_root.is_none() {
+            for group in &self.groups {
+                let delivery = settings
+                    .proof_folder
+                    .join(group.customer.as_deref().unwrap())
+                    .join(group.date.unwrap().to_string());
+                for photo in &group.photos {
+                    let Some(name) = photo.path.file_name() else {
+                        continue;
+                    };
+                    let destination = delivery.join(name);
+                    if let Some(operation) = self.accepted_moves.get(&photo.path) {
+                        if operation.destination == destination || operation.destination.exists() {
+                            continue;
+                        }
+                        let Ok(source) = checked_source(&intake, &photo.path) else {
+                            continue;
+                        };
+                        if !file_hash(&source).is_ok_and(|hash| hash == operation.hash) {
+                            continue;
+                        }
+                    }
+                    if !matches!(&fs::symlink_metadata(&destination), Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+                    {
+                        continue;
+                    }
+                    if let Ok(source) = checked_source(&intake, &photo.path)
+                        && let Ok(hash) = file_hash(&source)
+                    {
+                        self.accepted_moves
+                            .insert(photo.path.clone(), AcceptedMove { destination, hash });
+                    }
+                }
+            }
+        }
         self.save_draft(settings, ledger)?;
         let mut result = Confirmation {
             moved: Vec::new(),
@@ -717,8 +767,47 @@ impl OrganizationSession {
         self.failures.clear();
         self.save_draft(settings, ledger)?;
         self.held.retain(|held| {
-            if self.holding_root.is_some() {
-                return false;
+            if let Some(root) = &self.holding_root {
+                let attempt = (|| -> io::Result<()> {
+                    let configured =
+                        settings
+                            .photo_intake
+                            .holding_folder
+                            .as_deref()
+                            .ok_or_else(|| {
+                                io::Error::other("Photo Holding Folder is not configured")
+                            })?;
+                    reject_redirected_ancestors(configured)?;
+                    if Directory::open(configured)?.path != *root {
+                        return Err(io::Error::other("Photo Holding Folder changed"));
+                    }
+                    let hash = self
+                        .held_hashes
+                        .get(&held.photo.path)
+                        .ok_or_else(|| io::Error::other("Unknown held photo"))?;
+                    let source = checked_held_source(root, &held.photo.path)?;
+                    if file_hash(&source)? != *hash {
+                        return Err(io::Error::other("Held photo changed"));
+                    }
+                    let reason = serde_json::to_string(&held.reason).map_err(io::Error::other)?;
+                    ledger.update_held_reason(
+                        source
+                            .to_str()
+                            .ok_or_else(|| io::Error::other("Invalid holding path"))?,
+                        hash,
+                        &reason,
+                    )
+                })();
+                return match attempt {
+                    Ok(()) => false,
+                    Err(error) => {
+                        result.failures.push(MoveFailure {
+                            path: held.photo.path.clone(),
+                            error: error.to_string(),
+                        });
+                        true
+                    }
+                };
             }
             let attempt = (|| -> io::Result<()> {
                 let destination = quarantine_destination(
@@ -859,8 +948,48 @@ impl OrganizationSession {
                             )?;
                             Ok(())
                         } else {
-                            let source = checked_source(&intake, &photo.path)?;
-                            move_without_clobber(&source, &destination)
+                            let operation =
+                                self.accepted_moves.get(&photo.path).ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::AlreadyExists,
+                                        "Destination already exists or source unavailable",
+                                    )
+                                })?;
+                            if operation.destination != destination {
+                                return Err(io::Error::other(
+                                    "Photo destination changed since move began",
+                                ));
+                            }
+                            match checked_source(&intake, &photo.path) {
+                                Ok(source) => {
+                                    if file_hash(&source)? != operation.hash {
+                                        return Err(io::Error::other(
+                                            "Photo changed since move began",
+                                        ));
+                                    }
+                                    match move_without_clobber(&source, &destination) {
+                                        Err(error)
+                                            if error.kind() == io::ErrorKind::AlreadyExists
+                                                && destination_matches(
+                                                    &destination,
+                                                    &operation.hash,
+                                                )?
+                                                && same_bytes(&source, &destination)? =>
+                                        {
+                                            fs::remove_file(source)
+                                        }
+                                        result => result,
+                                    }
+                                }
+                                Err(error)
+                                    if error.kind() == io::ErrorKind::NotFound
+                                        && destination_matches(&destination, &operation.hash)
+                                            .unwrap_or(false) =>
+                                {
+                                    Ok(())
+                                }
+                                Err(error) => Err(error),
+                            }
                         }
                     })(),
                     Err(error) => Err(io::Error::other(error.to_string())),
@@ -1078,17 +1207,118 @@ fn groups(root: &Path, photos: &[PathBuf], gap_minutes: u64) -> Vec<PhotoReviewG
     groups
 }
 
+// Resolve every existing component, retaining missing suffixes so validation
+// also protects folders that will be created later.
+fn prospective_path(path: &Path) -> Result<PathBuf, Notice> {
+    use std::path::Component;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| scan_error(path, error))?
+            .join(path)
+    };
+    let mut result = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                result.pop();
+            }
+            _ => {
+                result.push(component.as_os_str());
+                match fs::canonicalize(&result) {
+                    Ok(resolved) => result = resolved,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        if fs::symlink_metadata(&result)
+                            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                        {
+                            return Err(scan_error(&result, error));
+                        }
+                    }
+                    Err(error) => return Err(scan_error(&result, error)),
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn path_contains(parent: &Path, child: &Path) -> Result<bool, Notice> {
+    if child.starts_with(parent) {
+        return Ok(true);
+    }
+    // Windows drive mappings and UNC paths may refer to the same ancestors.
+    #[cfg(windows)]
+    for a in parent.ancestors().filter(|path| path.is_dir()) {
+        let a_id = Handle::from_path(a).map_err(|error| scan_error(a, error))?;
+        for b in child.ancestors().filter(|path| path.is_dir()) {
+            let b_id = Handle::from_path(b).map_err(|error| scan_error(b, error))?;
+            if a_id == b_id
+                && child
+                    .strip_prefix(b)
+                    .unwrap()
+                    .starts_with(parent.strip_prefix(a).unwrap())
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Checks the proposed organizer and Proof Folder settings before saving them.
 pub fn validate_folders(settings: &Settings) -> Result<(), Notice> {
-    let Some(root) = Directory::existing(settings.photo_intake.intake_folder.as_deref())? else {
-        return Ok(());
-    };
-    let intake = Intake::new(settings, root)?;
-    intake.check_boundaries()?;
-    if let Some(holding) = &intake.holding
-        && intake.root.contains(holding)?
-    {
-        return Err(Notice::new("intake-holding-overlap").arg("path", holding.path.display()));
+    let folders = &settings.photo_intake;
+    let intake = folders
+        .intake_folder
+        .as_deref()
+        .map(prospective_path)
+        .transpose()?;
+    let duplicates = folders
+        .duplicates_folder
+        .as_deref()
+        .map(prospective_path)
+        .transpose()?;
+    let holding = folders
+        .holding_folder
+        .as_deref()
+        .map(prospective_path)
+        .transpose()?;
+    let review = intake
+        .as_ref()
+        .map(|root| prospective_path(&root.join("Review")))
+        .transpose()?;
+    let proof = prospective_path(&settings.proof_folder)?;
+    let paths = [
+        intake.as_deref(),
+        duplicates.as_deref(),
+        holding.as_deref(),
+        review.as_deref(),
+        Some(proof.as_path()),
+    ];
+    for (i, first) in paths.iter().enumerate() {
+        for (j, second) in paths.iter().enumerate().skip(i + 1) {
+            let (Some(first), Some(second)) = (first, second) else {
+                continue;
+            };
+            if i == 0 && j == 3 {
+                continue;
+            } // Review is reserved inside intake.
+            let forward = path_contains(first, second)?;
+            let reverse = path_contains(second, first)?;
+            if i == 0 && j == 1 && forward && !reverse {
+                continue;
+            } // Nested Duplicates is allowed.
+            if forward || reverse {
+                let key = if i == 0 && j == 2 && forward && !reverse {
+                    "intake-holding-overlap"
+                } else {
+                    "intake-folder-overlap"
+                };
+                return Err(Notice::new(key).arg("path", second.display()));
+            }
+        }
     }
     Ok(())
 }

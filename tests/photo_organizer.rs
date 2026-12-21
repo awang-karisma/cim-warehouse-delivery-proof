@@ -160,6 +160,172 @@ fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
 }
 
 #[test]
+fn holding_a_selected_held_photo_again_updates_its_recoverable_reason() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, mut settings) = fixture();
+    settings.photo_intake.holding_folder = Some(temp.path().join("holding"));
+    file(&temp.path().join("intake"), "missing.jpg");
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.hold_group(0).unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    let selected = vec![
+        photo_organizer::held_photos(&ledger).unwrap()[0]
+            .path
+            .clone(),
+    ];
+    let mut session =
+        photo_organizer::OrganizationSession::from_held(&settings, &ledger, &selected).unwrap();
+    session.hold_photo(0, 0).unwrap();
+    fs::write(&selected[0], b"changed").unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    let held = photo_organizer::held_photos(&ledger).unwrap();
+    assert_eq!(held[0].reason, photo_organizer::HoldReason::MissingDate);
+    assert_eq!(held[0].source, temp.path().join("intake/missing.jpg"));
+    assert_eq!(fs::read(&selected[0]).unwrap(), b"changed");
+    fs::write(&selected[0], b"unchanged").unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    let held = photo_organizer::held_photos(&ledger).unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].reason, photo_organizer::HoldReason::ManualHold);
+    assert_eq!(held[0].source, temp.path().join("intake/missing.jpg"));
+    assert_eq!(fs::read(&held[0].path).unwrap(), b"unchanged");
+    assert!(photo_organizer::OrganizationSession::from_held(&settings, &ledger, &selected).is_ok());
+}
+
+#[test]
+fn accepted_move_recovers_after_restart_without_accepting_conflicting_bytes() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "a/20260101_100000.jpg");
+    fs::create_dir_all(&settings.proof_folder).unwrap();
+    fs::write(settings.proof_folder.join("Customer"), b"block").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    session.session_staff = Some("Ayu".into());
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    fs::remove_file(settings.proof_folder.join("Customer")).unwrap();
+    let destination = settings
+        .proof_folder
+        .join("Customer/2026-01-01/20260101_100000.jpg");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::rename(intake.join("a/20260101_100000.jpg"), &destination).unwrap();
+    fs::write(&destination, b"conflict").unwrap();
+    drop(ledger);
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(!result.failures.is_empty());
+    assert_eq!(fs::read(&destination).unwrap(), b"conflict");
+    fs::write(&destination, b"unchanged").unwrap();
+    let result = session.confirm(&settings, &mut ledger).unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(fs::read(destination).unwrap(), b"unchanged");
+    assert_eq!(
+        ledger
+            .delivery_staff("Customer", jiff::civil::date(2026, 1, 1))
+            .unwrap()
+            .as_deref(),
+        Some("Ayu")
+    );
+}
+
+#[test]
+fn interrupted_copy_never_removes_a_changed_source() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    file(&intake, "20260101_100000.jpg");
+    fs::create_dir_all(&settings.proof_folder).unwrap();
+    fs::write(settings.proof_folder.join("Customer"), b"block").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    fs::remove_file(settings.proof_folder.join("Customer")).unwrap();
+    let source = intake.join("20260101_100000.jpg");
+    let destination = settings
+        .proof_folder
+        .join("Customer/2026-01-01/20260101_100000.jpg");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::copy(&source, &destination).unwrap();
+    fs::write(&source, b"changed").unwrap();
+    drop(ledger);
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(&source).unwrap(), b"changed");
+    assert_eq!(fs::read(&destination).unwrap(), b"unchanged");
+    fs::write(&source, b"unchanged").unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert!(!source.exists());
+    assert_eq!(fs::read(destination).unwrap(), b"unchanged");
+}
+
+#[test]
 fn duplicate_collision_survives_restart_and_can_be_retried() {
     use warehouse_delivery_proof::upload_ledger::UploadLedger;
     let (temp, mut settings) = fixture();
@@ -433,6 +599,19 @@ fn failed_collision_stays_retryable_without_clobbering_existing_photo() {
     assert_eq!(result.failures.len(), 1);
     assert!(result.moved.is_empty());
     assert_eq!(fs::read(&destination).unwrap(), b"existing");
+    assert_eq!(
+        fs::read(intake.join("20260101_100000.jpg")).unwrap(),
+        b"unchanged"
+    );
+    fs::write(&destination, b"unchanged").unwrap();
+    assert_eq!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
     assert_eq!(
         fs::read(intake.join("20260101_100000.jpg")).unwrap(),
         b"unchanged"
@@ -714,6 +893,83 @@ fn settings_reject_intake_inside_proof_and_holding_inside_intake() {
             .key,
         "intake-folder-overlap",
     );
+}
+
+#[test]
+fn settings_reject_unsafe_folder_pairs_before_directories_exist() {
+    let (temp, mut settings) = fixture();
+    let base = temp.path();
+    let intake = base.join("intake");
+    settings.photo_intake.intake_folder = Some(intake.clone());
+    settings.photo_intake.duplicates_folder = Some(base.join("duplicates"));
+    settings.photo_intake.holding_folder = Some(base.join("holding"));
+    settings.proof_folder = base.join("proof");
+    assert!(photo_organizer::validate_folders(&settings).is_ok());
+    for (a, b) in [
+        (0, 1),
+        (0, 2),
+        (0, 4),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (2, 3),
+        (2, 4),
+        (3, 4),
+    ] {
+        for reversed in [false, true] {
+            let mut candidate = settings.clone();
+            let mut paths = [
+                intake.clone(),
+                base.join("duplicates"),
+                base.join("holding"),
+                intake.join("Review"),
+                base.join("proof"),
+            ];
+            if a == 3 || b == 3 {
+                let other = if a == 3 { b } else { a };
+                paths[other] = if reversed {
+                    intake.clone()
+                } else {
+                    intake.join("Review/child")
+                };
+            } else if a == 0 && b == 1 && !reversed {
+                paths[b] = paths[a].clone();
+            } else if reversed {
+                paths[a] = base.join("overlap/child");
+                paths[b] = base.join("overlap");
+            } else {
+                paths[a] = base.join("overlap");
+                paths[b] = base.join("overlap/child");
+            }
+            candidate.photo_intake.intake_folder = Some(paths[0].clone());
+            candidate.photo_intake.duplicates_folder = Some(paths[1].clone());
+            candidate.photo_intake.holding_folder = Some(paths[2].clone());
+            candidate.proof_folder = paths[4].clone();
+            assert!(
+                photo_organizer::validate_folders(&candidate).is_err(),
+                "pair {a} {b} reversed {reversed}"
+            );
+        }
+    }
+    settings.photo_intake.duplicates_folder = Some(intake.join("phone/duplicates"));
+    assert!(photo_organizer::validate_folders(&settings).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_detect_aliases_with_missing_descendants() {
+    use std::os::unix::fs::symlink;
+    let (temp, mut settings) = fixture();
+    fs::create_dir_all(temp.path().join("shared")).unwrap();
+    symlink(temp.path().join("shared"), temp.path().join("alias")).unwrap();
+    settings.photo_intake.intake_folder = Some(temp.path().join("intake"));
+    settings.photo_intake.duplicates_folder = Some(temp.path().join("shared/new"));
+    settings.photo_intake.holding_folder = Some(temp.path().join("alias/new/child"));
+    assert!(photo_organizer::validate_folders(&settings).is_err());
+    symlink(temp.path().join("missing"), temp.path().join("dangling")).unwrap();
+    settings.photo_intake.duplicates_folder = Some(temp.path().join("dangling/new"));
+    settings.photo_intake.holding_folder = Some(temp.path().join("holding"));
+    assert!(photo_organizer::validate_folders(&settings).is_err());
 }
 
 #[cfg(unix)]
