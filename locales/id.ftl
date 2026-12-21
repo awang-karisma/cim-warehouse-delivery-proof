@@ -10,6 +10,7 @@ tray-show = Tampilkan jendela
 tray-quit = Keluar
 # Tooltip selama unggahan dihentikan oleh masalah yang harus diperbaiki staf.
 tray-tooltip-problem = { $app }: unggahan berhenti. { $problem }
+tray-uploads-stopped = Unggahan berhenti
 
 ## Main window
 window-close-hint = Menutup jendela ini tidak menghentikan { $app }; aplikasi tetap berjalan di tray. Pilih "{ tray-quit }" di menu tray untuk keluar.
@@ -201,6 +202,12 @@ identity-unresolved-customer = { $customer }: pilih Post Pelanggan jika nama fol
 identity-link-post = Hubungkan ke { $title } ({ $id })
 identity-acknowledge-missing = Simpan riwayat unggahan tanpa folder
 identity-link-history = Tetapkan ke { $folder } / { $title } ({ $id })
+identity-renamed = Folder Pelanggan berubah dari { $old } menjadi { $customer }; Discord mungkin masih menggunakan nama lama.
+identity-update-discord = Perbarui Post Pelanggan Discord
+identity-keep-discord = Pertahankan nama Discord
+tray-identity-attention = Bukti Kirim: identitas Pelanggan memerlukan perhatian
+intake-attention-ok = OK
+identity-attention-notice = Identitas Pelanggan memerlukan perhatian. Buka Pengiriman untuk meninjau pemberitahuan.
 
 intake-session-error = Tidak dapat memulai sesi pengelompokan: { $detail }
 intake-customer-input = Nama Pelanggan baru
@@ -232,4 +239,3 @@ intake-reason-customer = Pelanggan tidak diketahui
 intake-reason-manual = Ditahan secara manual
 intake-duplicate-result = Duplikat persis { $duplicate }; disimpan { $retained }
 intake-attention-notice = Pengelompokan foto memerlukan perhatian.
-intake-attention-ok = OK

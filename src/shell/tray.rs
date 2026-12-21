@@ -70,24 +70,39 @@ pub fn retranslate(cx: &mut App) {
     }
 }
 
-/// The app's name, or why uploads stopped.
+/// The app's name or the attention states requiring staff action.
 fn tooltip(cx: &App) -> String {
-    if cx.global::<super::Shell>().organizer_attention {
-        let attention = cx.t("intake-attention-notice");
-        return fit_tooltip(&match super::upload_problem(cx) {
-            Some(problem) => format!("{attention} — {problem}"),
-            None => attention.to_string(),
-        });
+    let shell = cx.global::<super::Shell>();
+    let problem = super::upload_problem(cx);
+    let mut parts = Vec::new();
+    if shell.organizer_attention {
+        parts.push(cx.t("intake-attention-notice"));
     }
-    match super::upload_problem(cx) {
-        Some(problem) => fit_tooltip(
-            &cx.message(
-                &Message::new("tray-tooltip-problem")
-                    .arg("app", DISPLAY_NAME)
-                    .arg("problem", problem.as_ref()),
-            ),
-        ),
-        None => DISPLAY_NAME.to_owned(),
+    if shell.identity_attention {
+        parts.push(cx.t("tray-identity-attention"));
+    }
+    if let Some(problem) = problem {
+        if parts.is_empty() {
+            return fit_tooltip(
+                &cx.message(
+                    &Message::new("tray-tooltip-problem")
+                        .arg("app", DISPLAY_NAME)
+                        .arg("problem", problem.as_ref()),
+                ),
+            );
+        }
+        parts.push(cx.t("tray-uploads-stopped"));
+    }
+    if parts.is_empty() {
+        DISPLAY_NAME.to_owned()
+    } else {
+        fit_tooltip(
+            &parts
+                .iter()
+                .map(|part| part.as_ref())
+                .collect::<Vec<&str>>()
+                .join(" — "),
+        )
     }
 }
 

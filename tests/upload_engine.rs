@@ -168,10 +168,32 @@ fn scan_warns_about_near_names_including_archived_posts_without_merging() {
     );
     assert!(scan.customer_name_warning_error.is_none());
 
-    engine.upload_pass().unwrap();
+    assert!(engine.upload_pass().is_err());
+    engine
+        .decide_similar_customer(" puskesmas   UBUNG ", None)
+        .unwrap();
+    world.engine().upload_pass().unwrap();
     assert_eq!(world.photo_messages("Puskesmas Ubung").len(), 0);
     assert_eq!(world.photo_messages(" puskesmas   UBUNG ").len(), 1);
-    assert_eq!(engine.scan().unwrap().customer_name_warnings.len(), 1);
+    assert!(engine.scan().unwrap().customer_name_warnings.is_empty());
+}
+
+#[test]
+fn similar_customer_can_be_explicitly_linked_to_existing_post() {
+    let world = World::new();
+    let post = world
+        .forum
+        .create_customer_post("Customer", "first")
+        .unwrap();
+    world.put("customer/2026-12-17/a.jpg", "red-8x6.jpg");
+    let engine = world.engine();
+    assert!(engine.upload_pass().is_err());
+    engine
+        .decide_similar_customer("customer", Some(&post.id))
+        .unwrap();
+    world.engine().upload_pass().unwrap();
+    assert_eq!(world.forum.customer_posts().len(), 1);
+    assert_eq!(world.photo_messages("Customer").len(), 1);
 }
 
 #[test]
@@ -319,8 +341,56 @@ fn renamed_linked_customer_keeps_uploaded_identity() {
         engine.scan().unwrap().deliveries[0].uploaded_photos.len(),
         1
     );
+    assert!(engine.upload_pass().is_err());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(world.proof_folder.path().join("New/.metadata")).unwrap()
+        )
+        .unwrap(),
+        marker
+    );
+    fs::remove_file(world.proof_folder.path().join("New/.metadata")).unwrap();
+    engine.restore_customer_marker("New").unwrap();
+    let restored: serde_json::Value =
+        serde_json::from_slice(&fs::read(world.proof_folder.path().join("New/.metadata")).unwrap())
+            .unwrap();
+    assert_eq!(restored["folder_name"], "Old");
+    assert_eq!(engine.scan().unwrap().identity_warnings.len(), 1);
+    engine.decide_customer_rename("New", false).unwrap();
+    assert_eq!(world.engine().scan().unwrap().identity_warnings.len(), 1);
     assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
     assert_eq!(world.attachment_count(), 1);
+}
+
+#[test]
+fn linked_rename_updates_discord_only_after_explicit_decision() {
+    let world = World::new();
+    world.put("Old/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    fs::rename(
+        world.proof_folder.path().join("Old"),
+        world.proof_folder.path().join("New"),
+    )
+    .unwrap();
+    let engine = world.engine();
+    assert_eq!(engine.scan().unwrap().identity_warnings.len(), 1);
+    world
+        .forum
+        .fail_next_call(ProofForumError::Unavailable("offline".into()));
+    assert!(engine.decide_customer_rename("New", true).is_err());
+    assert_eq!(world.post("Old").title, "Old");
+    assert_eq!(world.engine().scan().unwrap().identity_warnings.len(), 1);
+    engine.decide_customer_rename("New", true).unwrap();
+    assert_eq!(world.post("New").title, "New");
+    assert!(world.engine().scan().unwrap().identity_warnings.is_empty());
+    assert_eq!(world.engine().upload_pass().unwrap().uploaded_photos, 0);
+}
+
+#[test]
+fn provisional_folder_does_not_generate_rename_notice() {
+    let world = World::new();
+    world.put("New/2026-12-17/photo.jpg", "red-8x6.jpg");
+    assert!(world.engine().scan().unwrap().identity_warnings.is_empty());
 }
 
 #[test]

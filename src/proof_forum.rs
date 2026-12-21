@@ -103,6 +103,13 @@ pub trait ProofForum: Send + Sync {
         first_message: &str,
     ) -> Result<CustomerPost, ProofForumError>;
 
+    /// Explicitly changes the title of an existing Customer Post.
+    fn rename_customer_post(
+        &self,
+        post: &CustomerPostId,
+        title: &str,
+    ) -> Result<(), ProofForumError>;
+
     /// Posts one message labelled `label` with `photos` attached into the
     /// Customer Post, archived or not.
     fn post_message(

@@ -17,6 +17,7 @@ pub enum IdentityProblem {
     AmbiguousHistory,
     UnresolvedCustomer,
     MissingFolder,
+    Renamed { old_name: String, kept: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,8 +63,19 @@ fn sql(error: rusqlite::Error) -> io::Error {
 }
 
 fn write_marker(root: &Path, name: &str, post: &str, replace: bool) -> io::Result<()> {
+    write_marker_named(root, name, post, name, replace)
+}
+
+fn write_marker_named(
+    root: &Path,
+    name: &str,
+    post: &str,
+    marker_name: &str,
+    replace: bool,
+) -> io::Result<()> {
     let path = root.join(name).join(".metadata");
-    let data = serde_json::to_vec_pretty(&Marker::new(post, name)).map_err(io::Error::other)?;
+    let data =
+        serde_json::to_vec_pretty(&Marker::new(post, marker_name)).map_err(io::Error::other)?;
     let mut options = OpenOptions::new();
     options.write(true);
     if replace {
@@ -81,12 +93,13 @@ struct Link {
     name: String,
     written: bool,
     acknowledged: bool,
+    kept_discord_name: Option<String>,
 }
 
 fn links(db: &Connection) -> io::Result<Vec<Link>> {
     let mut stmt = db
         .prepare(
-            "SELECT post_id, folder_name, marker_written, missing_acknowledged FROM customer_links ORDER BY folder_name",
+            "SELECT post_id, folder_name, marker_written, missing_acknowledged, kept_discord_name FROM customer_links ORDER BY folder_name",
         )
         .map_err(sql)?;
     let rows = stmt
@@ -96,6 +109,7 @@ fn links(db: &Connection) -> io::Result<Vec<Link>> {
                 name: r.get(1)?,
                 written: r.get(2)?,
                 acknowledged: r.get(3)?,
+                kept_discord_name: r.get(4)?,
             })
         })
         .map_err(sql)?;
@@ -194,7 +208,30 @@ pub(crate) fn reconcile(
                     });
                     continue;
                 }
-                db.execute("UPDATE customer_links SET folder_name = ?1, marker_written = 1, missing_acknowledged = 0 WHERE post_id = ?2", (name, &marker.post_id)).map_err(sql)?;
+                let link = by_post.expect("verified linked marker");
+                if marker.folder_name != *name {
+                    warnings.push(IdentityWarning {
+                        customer: name.clone(),
+                        problem: IdentityProblem::Renamed {
+                            old_name: link
+                                .kept_discord_name
+                                .clone()
+                                .unwrap_or_else(|| marker.folder_name.clone()),
+                            kept: false,
+                        },
+                        can_restore: false,
+                    });
+                } else if let Some(old_name) = &link.kept_discord_name {
+                    warnings.push(IdentityWarning {
+                        customer: name.clone(),
+                        problem: IdentityProblem::Renamed {
+                            old_name: old_name.clone(),
+                            kept: true,
+                        },
+                        can_restore: false,
+                    });
+                }
+                db.execute("UPDATE customer_links SET folder_name = ?1, marker_written = 1, missing_acknowledged = 0, marker_folder_name = ?3 WHERE post_id = ?2", (name, &marker.post_id, &marker.folder_name)).map_err(sql)?;
                 db.execute(
                     "INSERT OR IGNORE INTO customer_posts (customer, post_id) VALUES (?1, ?2)",
                     (name, &marker.post_id),
@@ -294,21 +331,52 @@ pub(crate) fn remember(db: &Connection, root: &Path, name: &str, post: &str) -> 
         ));
     }
     let warnings = reconcile(db, root, &[name.to_owned()])?;
-    if warnings.iter().any(|w| w.customer == name) {
+    if warnings.iter().any(|w| {
+        w.customer == name && !matches!(w.problem, IdentityProblem::Renamed { kept: true, .. })
+    }) {
         return Err(io::Error::other("Customer marker needs attention"));
     }
     Ok(())
 }
 
 pub(crate) fn restore(db: &Connection, root: &Path, name: &str) -> io::Result<()> {
-    let post: String = db
+    let (post, marker_name): (String, Option<String>) = db
         .query_row(
-            "SELECT post_id FROM customer_links WHERE folder_name = ?1 AND marker_written = 1",
+            "SELECT post_id, marker_folder_name FROM customer_links WHERE folder_name = ?1 AND marker_written = 1",
             [name],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(sql)?;
-    write_marker(root, name, &post, true)
+    write_marker_named(
+        root,
+        name,
+        &post,
+        marker_name.as_deref().unwrap_or(name),
+        true,
+    )
+}
+
+pub(crate) fn decide_rename(
+    db: &Connection,
+    root: &Path,
+    name: &str,
+    old_name: &str,
+    keep: bool,
+) -> io::Result<()> {
+    let post: String = db
+        .query_row(
+            "SELECT post_id FROM customer_links WHERE folder_name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    write_marker(root, name, &post, true)?;
+    db.execute(
+        "UPDATE customer_links SET kept_discord_name = ?1, marker_folder_name = ?3 WHERE post_id = ?2",
+        (if keep { Some(old_name) } else { None }, &post, name),
+    )
+    .map_err(sql)?;
+    Ok(())
 }
 
 pub(crate) fn resolve(

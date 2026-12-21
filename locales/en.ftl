@@ -10,6 +10,7 @@ tray-show = Show window
 tray-quit = Quit
 # Tooltip while uploads are stopped by a problem staff must fix.
 tray-tooltip-problem = { $app }: uploads stopped. { $problem }
+tray-uploads-stopped = Uploads stopped
 
 ## Main window
 window-close-hint = Closing this window doesn't stop { $app }; it keeps running in the tray. Choose "{ tray-quit }" in the tray menu to exit.
@@ -222,6 +223,12 @@ identity-unresolved-customer = { $customer }: select a Customer Post if this is 
 identity-link-post = Link to { $title } ({ $id })
 identity-acknowledge-missing = Keep historical uploads without a folder
 identity-link-history = Assign to { $folder } / { $title } ({ $id })
+identity-renamed = Customer folder changed from { $old } to { $customer }; Discord may still use the old name.
+identity-update-discord = Update Discord Customer Post
+identity-keep-discord = Keep Discord name
+tray-identity-attention = Bukti Kirim: Customer identity needs attention
+intake-attention-ok = OK
+identity-attention-notice = Customer identity needs attention. Open Deliveries to review the notices.
 
 intake-session-error = Could not start the organization session: { $detail }
 intake-customer-input = New Customer name
@@ -253,4 +260,3 @@ intake-reason-customer = Unknown Customer
 intake-reason-manual = Manual hold
 intake-duplicate-result = Exact duplicate { $duplicate }; retained { $retained }
 intake-attention-notice = Photo organization needs attention.
-intake-attention-ok = OK

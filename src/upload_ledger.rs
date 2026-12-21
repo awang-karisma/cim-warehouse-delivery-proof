@@ -60,6 +60,16 @@ impl UploadLedger {
         crate::customer_identity::restore(&self.connection, root, customer)
     }
 
+    pub(crate) fn decide_rename(
+        &self,
+        root: &Path,
+        customer: &str,
+        old_name: &str,
+        keep: bool,
+    ) -> io::Result<()> {
+        crate::customer_identity::decide_rename(&self.connection, root, customer, old_name, keep)
+    }
+
     pub(crate) fn resolve_identity(
         &self,
         root: &Path,
@@ -68,6 +78,30 @@ impl UploadLedger {
         historical: Option<&str>,
     ) -> io::Result<()> {
         crate::customer_identity::resolve(&self.connection, root, customer, &post.0, historical)
+    }
+
+    pub(crate) fn approved_new_customer(
+        &self,
+        customer: &str,
+        existing_title: &str,
+    ) -> io::Result<bool> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approved_new_customers WHERE customer = ?1 AND existing_title = ?2)",
+            (customer, existing_title),
+            |row| row.get(0),
+        ).map_err(io_error)
+    }
+
+    pub(crate) fn approve_new_customer(
+        &self,
+        customer: &str,
+        existing_title: &str,
+    ) -> io::Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO approved_new_customers (customer, existing_title) VALUES (?1, ?2)",
+            (customer, existing_title),
+        ).map_err(io_error)?;
+        Ok(())
     }
 
     pub(crate) fn acknowledge_missing(&self, customer: &str) -> io::Result<()> {

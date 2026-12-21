@@ -234,8 +234,24 @@ impl UploadEngine {
                 customer_post_url,
             });
         }
-        let (customer_name_warnings, identity_candidates, customer_name_warning_error) =
+        let (warnings, identity_candidates, customer_name_warning_error) =
             self.customer_name_warnings(&customer_names);
+        let mut customer_name_warnings = Vec::new();
+        for warning in warnings {
+            if !identity_candidates
+                .iter()
+                .any(|post| post.title == warning.customer)
+                && ledger
+                    .customer_post(&warning.customer)
+                    .map_err(|e| self.ledger_error(&e))?
+                    .is_none()
+                && !ledger
+                    .approved_new_customer(&warning.customer, &warning.existing_title)
+                    .map_err(|e| self.ledger_error(&e))?
+            {
+                customer_name_warnings.push(warning);
+            }
+        }
         Ok(ProofFolderScan {
             deliveries,
             customer_names,
@@ -284,7 +300,10 @@ impl UploadEngine {
         let warnings = ledger
             .reconcile_customers(&self.proof_folder, &folder_scan.customers)
             .map_err(|e| self.ledger_error(&e))?;
-        if !warnings.is_empty() {
+        if warnings
+            .iter()
+            .any(|warning| !matches!(warning.problem, IdentityProblem::Renamed { kept: true, .. }))
+        {
             return Err(Notice::new("error-customer-identity").into());
         }
         let mut posts: Option<Vec<CustomerPost>> = None;
@@ -410,6 +429,17 @@ impl UploadEngine {
         let post = match found {
             Some(post) => post,
             None => {
+                for similar in listed
+                    .iter()
+                    .filter(|post| normalize_customer(&post.title) == normalize_customer(customer))
+                {
+                    if !ledger
+                        .approved_new_customer(customer, &similar.title)
+                        .map_err(|e| self.ledger_error(&e))?
+                    {
+                        return Err(Notice::new("error-customer-identity").into());
+                    }
+                }
                 let created = self.forum.create_customer_post(customer, customer)?;
                 log::info!(
                     "created Customer Post {:?} ({})",
@@ -427,6 +457,94 @@ impl UploadEngine {
             .remember_link(&self.proof_folder, customer, &post.id)
             .map_err(|e| self.ledger_error(&e))?;
         Ok(post.id)
+    }
+
+    /// Explicitly links a similar existing Post or approves a new Customer.
+    pub fn decide_similar_customer(
+        &self,
+        customer: &str,
+        post: Option<&CustomerPostId>,
+    ) -> Result<(), EngineError> {
+        let ledger = self.open_ledger()?;
+        let folders = self.scan_folders()?;
+        let warnings = ledger
+            .reconcile_customers(&self.proof_folder, &folders.customers)
+            .map_err(|e| self.ledger_error(&e))?;
+        if !folders.customers.iter().any(|name| name == customer)
+            || warnings.iter().any(|warning| warning.customer == customer)
+            || ledger
+                .customer_post(customer)
+                .map_err(|e| self.ledger_error(&e))?
+                .is_some()
+        {
+            return Err(Notice::new("error-customer-identity").into());
+        }
+        let posts = self.forum.list_customer_posts()?;
+        let similar = posts
+            .iter()
+            .filter(|candidate| {
+                candidate.title != customer
+                    && normalize_customer(&candidate.title) == normalize_customer(customer)
+            })
+            .collect::<Vec<_>>();
+        if similar.is_empty()
+            || post.is_some_and(|id| !similar.iter().any(|candidate| &candidate.id == id))
+        {
+            return Err(Notice::new("error-customer-identity").into());
+        }
+        if let Some(post) = post {
+            ledger
+                .resolve_identity(&self.proof_folder, customer, post, None)
+                .map_err(|e| self.ledger_error(&e))
+        } else {
+            for candidate in similar {
+                ledger
+                    .approve_new_customer(customer, &candidate.title)
+                    .map_err(|e| self.ledger_error(&e))?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Resolves a detected linked-folder rename after a staff decision.
+    pub fn decide_customer_rename(
+        &self,
+        customer: &str,
+        update_discord: bool,
+    ) -> Result<(), EngineError> {
+        let ledger = self.open_ledger()?;
+        let folders = self.scan_folders()?;
+        let warnings = ledger
+            .reconcile_customers(&self.proof_folder, &folders.customers)
+            .map_err(|e| self.ledger_error(&e))?;
+        let old_name = warnings
+            .iter()
+            .find_map(|warning| {
+                if warning.customer == customer
+                    && let IdentityProblem::Renamed { old_name, .. } = &warning.problem
+                {
+                    Some(old_name.as_str())
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| EngineError::from(Notice::new("error-customer-identity")))?;
+        if warnings.iter().any(|warning| {
+            warning.customer == customer
+                && !matches!(warning.problem, IdentityProblem::Renamed { .. })
+        }) {
+            return Err(Notice::new("error-customer-identity").into());
+        }
+        if update_discord {
+            let post = ledger
+                .customer_post(customer)
+                .map_err(|e| self.ledger_error(&e))?
+                .ok_or_else(|| EngineError::from(Notice::new("error-customer-identity")))?;
+            self.forum.rename_customer_post(&post, customer)?;
+        }
+        ledger
+            .decide_rename(&self.proof_folder, customer, old_name, !update_discord)
+            .map_err(|e| self.ledger_error(&e))
     }
 
     /// Restores the marker of a known Customer from local identity state.

@@ -691,6 +691,19 @@ impl ProofForum for DiscordProofForum {
         customer_post(&thread)
     }
 
+    fn rename_customer_post(
+        &self,
+        post: &CustomerPostId,
+        title: &str,
+    ) -> Result<(), ProofForumError> {
+        self.send(
+            Method::PATCH,
+            &format!("/channels/{}", post.0),
+            Body::Json(json!({ "name": title })),
+        )?;
+        Ok(())
+    }
+
     fn post_message(
         &self,
         post: &CustomerPostId,

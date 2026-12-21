@@ -48,6 +48,7 @@ pub fn run(options: Options) {
                 last_error: None,
                 upload_problem: None,
                 organizer_attention: false,
+                identity_attention: false,
             });
             cx.on_window_closed(|cx, closed| {
                 let shell = cx.global_mut::<Shell>();
@@ -83,6 +84,7 @@ struct Shell {
     /// the tray tooltip until a pass succeeds.
     upload_problem: Option<Notice>,
     organizer_attention: bool,
+    identity_attention: bool,
 }
 
 impl Global for Shell {}
@@ -171,6 +173,14 @@ fn refresh_organizer_attention(cx: &mut App) {
                     .is_some_and(|draft| !draft.failures.is_empty())
         });
     set_organizer_attention(pending, cx);
+}
+
+/// Keeps Customer identity attention visible while the window is hidden.
+pub fn set_identity_attention(attention: bool, cx: &mut App) {
+    if cx.global::<Shell>().identity_attention != attention {
+        cx.global_mut::<Shell>().identity_attention = attention;
+        tray::retranslate(cx);
+    }
 }
 
 /// Deliver an OS notification, falling back to a modal if delivery fails.

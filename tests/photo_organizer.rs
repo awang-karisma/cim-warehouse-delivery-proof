@@ -411,6 +411,97 @@ fn incomplete_review_never_moves_and_explicit_new_customer_is_distinct() {
 }
 
 #[test]
+fn confirmed_create_new_reuses_only_reviewed_similarity_decisions() {
+    use jiff::civil::date;
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock,
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    fs::create_dir_all(settings.proof_folder.join("Customer A")).unwrap();
+    let forum = Arc::new(FakeProofForum::new());
+    forum.create_customer_post("Customer A", "first").unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer A".into()],
+    );
+    session.create_customer(0, "Customer  A").unwrap();
+    session.save_draft(&settings, &ledger).unwrap();
+    let mut resumed = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert!(
+        resumed
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        &db,
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+    assert!(engine.scan().unwrap().customer_name_warnings.is_empty());
+    forum.create_customer_post("CUSTOMER A", "first").unwrap();
+    let warnings = engine.scan().unwrap().customer_name_warnings;
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].existing_title, "CUSTOMER A");
+    assert!(engine.upload_pass().is_err());
+    engine.decide_similar_customer("Customer  A", None).unwrap();
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 1);
+}
+
+#[test]
+fn confirmed_create_new_uploads_without_a_second_decision() {
+    use jiff::civil::date;
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock,
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    fs::create_dir_all(settings.proof_folder.join("Customer A")).unwrap();
+    let forum = Arc::new(FakeProofForum::new());
+    forum.create_customer_post("Customer A", "first").unwrap();
+    let db = temp.path().join("ledger.sqlite3");
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer A".into()],
+    );
+    session.create_customer(0, "Customer  A").unwrap();
+    assert!(
+        session
+            .confirm(&settings, &mut ledger)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        &db,
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+    assert!(engine.scan().unwrap().customer_name_warnings.is_empty());
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 1);
+    assert_eq!(forum.customer_posts_titled("Customer  A").len(), 1);
+}
+
+#[test]
 fn per_delivery_override_survives_reopening() {
     use warehouse_delivery_proof::upload_ledger::UploadLedger;
     let (temp, settings) = fixture();

@@ -269,6 +269,26 @@ fn a_rejected_token_is_unauthorized_and_not_retried() {
 }
 
 #[test]
+fn renaming_customer_post_patches_the_thread_title() {
+    let setup = Setup::new(vec![Ok(HttpResponse {
+        status: 200,
+        headers: vec![],
+        body: b"{}".to_vec(),
+    })]);
+    setup
+        .forum
+        .rename_customer_post(&CustomerPostId("123".into()), "New name")
+        .unwrap();
+    let requests = setup.script.requests.lock().unwrap();
+    assert_eq!(requests[0].method.as_str(), "PATCH");
+    assert!(requests[0].url.ends_with("/channels/123"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&requests[0].body).unwrap(),
+        serde_json::json!({"name":"New name"})
+    );
+}
+
+#[test]
 fn a_missing_permission_is_its_own_error_and_not_retried() {
     let setup = Setup::responses(&["403-missing-permissions"]);
 

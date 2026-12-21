@@ -173,6 +173,17 @@ impl ProofForum for FakeProofForum {
         })
     }
 
+    fn rename_customer_post(
+        &self,
+        post: &CustomerPostId,
+        title: &str,
+    ) -> Result<(), ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        state.post_mut(post)?.title = title.to_owned();
+        Ok(())
+    }
+
     fn post_message(
         &self,
         post: &CustomerPostId,

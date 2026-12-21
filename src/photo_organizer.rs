@@ -98,6 +98,8 @@ pub struct OrganizationSession {
     pub held: Vec<PendingHold>,
     #[serde(default)]
     pub failures: Vec<MoveFailure>,
+    #[serde(default)]
+    created_customer_similarities: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -398,6 +400,7 @@ impl OrganizationSession {
                 .collect(),
             session_staff: None,
             customers,
+            created_customer_similarities: Default::default(),
         }
     }
 
@@ -520,8 +523,11 @@ impl OrganizationSession {
         {
             return Err("Invalid or existing Customer name".into());
         }
+        let similar = self.similar_customers(name);
         let group = self.groups.get_mut(group).ok_or("Unknown group")?;
         self.customers.push(name.into());
+        self.created_customer_similarities
+            .insert(name.into(), similar);
         group.customer = Some(name.into());
         Ok(())
     }
@@ -716,6 +722,11 @@ impl OrganizationSession {
                 ensure_directory(&delivery)?;
                 if let Some(post) = ledger.customer_post(customer)? {
                     ledger.remember_link(&settings.proof_folder, customer, &post)?;
+                }
+                if let Some(similar) = self.created_customer_similarities.get(customer) {
+                    for existing in similar {
+                        ledger.approve_new_customer(customer, existing)?;
+                    }
                 }
                 ledger.set_delivery_staff(customer, date, staff)
             })();

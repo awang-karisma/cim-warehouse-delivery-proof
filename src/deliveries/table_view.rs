@@ -261,6 +261,7 @@ pub fn status_tag(status: DeliveryStatus, cx: &App) -> Tag {
 
 pub struct DeliveriesView {
     make_engine: MakeEngine,
+    window: AnyWindowHandle,
     table: Entity<TableState<DeliveriesTable>>,
     customer_filter: Entity<InputState>,
     date_filter: Entity<DatePickerState>,
@@ -312,6 +313,7 @@ impl DeliveriesView {
         ];
         let mut view = Self {
             make_engine,
+            window: window.window_handle(),
             table,
             customer_filter,
             date_filter,
@@ -347,6 +349,27 @@ impl DeliveriesView {
                 view.scanning = false;
                 match scan {
                     Ok(scan) => {
+                        let has_new_warning =
+                            scan.identity_warnings.iter().any(|warning| {
+                                view.scan
+                                    .as_ref()
+                                    .is_none_or(|old| !old.identity_warnings.contains(warning))
+                            }) || scan.customer_name_warnings.iter().any(|warning| {
+                                view.scan
+                                    .as_ref()
+                                    .is_none_or(|old| !old.customer_name_warnings.contains(warning))
+                            });
+                        if has_new_warning {
+                            let message = cx.t("identity-attention-notice");
+                            let _ = view.window.update(cx, |_, window, cx| {
+                                crate::shell::notify_attention(&message, window, cx)
+                            });
+                        }
+                        crate::shell::set_identity_attention(
+                            !scan.identity_warnings.is_empty()
+                                || !scan.customer_name_warnings.is_empty(),
+                            cx,
+                        );
                         view.scan = Some(scan);
                         view.scan_error = None;
                     }
@@ -358,6 +381,55 @@ impl DeliveriesView {
                 view.refresh_rows(cx);
                 if std::mem::take(&mut view.rescan) {
                     view.scan(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn decide_rename(&mut self, customer: String, update_discord: bool, cx: &mut Context<Self>) {
+        let make_engine = self.make_engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    make_engine()
+                        .and_then(|engine| engine.decide_customer_rename(&customer, update_discord))
+                })
+                .await;
+            this.update(cx, |view, cx| match result {
+                Ok(()) => view.scan(cx),
+                Err(error) => {
+                    view.scan_error = Some(error.notice().clone());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn decide_similar(
+        &mut self,
+        customer: String,
+        post: Option<CustomerPostId>,
+        cx: &mut Context<Self>,
+    ) {
+        let make_engine = self.make_engine.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    make_engine()
+                        .and_then(|engine| engine.decide_similar_customer(&customer, post.as_ref()))
+                })
+                .await;
+            this.update(cx, |view, cx| match result {
+                Ok(()) => view.scan(cx),
+                Err(error) => {
+                    view.scan_error = Some(error.notice().clone());
+                    cx.notify();
                 }
             })
             .ok();
@@ -617,8 +689,8 @@ impl DeliveriesView {
                     .text_color(cx.theme().danger),
                 );
             }
-            for warning in &scan.customer_name_warnings {
-                section = section.child(
+            for (index, warning) in scan.customer_name_warnings.iter().enumerate() {
+                let mut row = v_flex().gap_2().child(
                     Label::new(
                         cx.message(
                             &Message::new("customer-name-warning")
@@ -628,9 +700,44 @@ impl DeliveriesView {
                     )
                     .text_color(cx.theme().danger),
                 );
+                for (candidate_index, candidate) in scan
+                    .identity_candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, candidate)| candidate.title == warning.existing_title)
+                {
+                    let customer = warning.customer.clone();
+                    let post = candidate.id.clone();
+                    let label = cx.message(
+                        &Message::new("identity-link-post")
+                            .arg("title", candidate.title.as_str())
+                            .arg("id", candidate.id.0.as_str()),
+                    );
+                    row = row.child(
+                        Button::new((
+                            "similar-link",
+                            index * scan.identity_candidates.len() + candidate_index,
+                        ))
+                        .small()
+                        .label(label)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.decide_similar(customer.clone(), Some(post.clone()), cx)
+                        })),
+                    );
+                }
+                let customer = warning.customer.clone();
+                row = row.child(
+                    Button::new(("similar-create", index))
+                        .small()
+                        .label(cx.t("intake-create-customer"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.decide_similar(customer.clone(), None, cx)
+                        })),
+                );
+                section = section.child(row);
             }
             for (index, warning) in scan.identity_warnings.iter().enumerate() {
-                let key = match warning.problem {
+                let key = match &warning.problem {
                     IdentityProblem::MissingMarker => "identity-missing-marker",
                     IdentityProblem::AlteredMarker => "identity-altered-marker",
                     IdentityProblem::DuplicatePost => "identity-duplicate-post",
@@ -638,13 +745,48 @@ impl DeliveriesView {
                     IdentityProblem::AmbiguousHistory => "identity-ambiguous-history",
                     IdentityProblem::UnresolvedCustomer => "identity-unresolved-customer",
                     IdentityProblem::MissingFolder => "identity-missing-folder",
+                    IdentityProblem::Renamed { .. } => "identity-renamed",
                 };
                 let mut row = v_flex().gap_2().child(
                     Label::new(
-                        cx.message(&Message::new(key).arg("customer", warning.customer.as_str())),
+                        cx.message(
+                            &Message::new(key)
+                                .arg("customer", warning.customer.as_str())
+                                .arg(
+                                    "old",
+                                    match &warning.problem {
+                                        IdentityProblem::Renamed { old_name, .. } => {
+                                            old_name.as_str()
+                                        }
+                                        _ => "",
+                                    },
+                                ),
+                        ),
                     )
                     .text_color(cx.theme().danger),
                 );
+                if let IdentityProblem::Renamed { kept, .. } = &warning.problem {
+                    let customer = warning.customer.clone();
+                    row = row.child(
+                        Button::new(("rename-discord", index))
+                            .small()
+                            .label(cx.t("identity-update-discord"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.decide_rename(customer.clone(), true, cx)
+                            })),
+                    );
+                    if !kept {
+                        let customer = warning.customer.clone();
+                        row = row.child(
+                            Button::new(("keep-discord", index))
+                                .small()
+                                .label(cx.t("identity-keep-discord"))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.decide_rename(customer.clone(), false, cx)
+                                })),
+                        );
+                    }
+                }
                 if warning.can_restore {
                     let customer = warning.customer.clone();
                     row = row.child(
