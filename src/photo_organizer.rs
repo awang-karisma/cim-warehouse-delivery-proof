@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use jiff::civil::{Date, DateTime};
 use same_file::Handle;
 
 use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
@@ -11,6 +12,216 @@ use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
 pub struct IntakeReview {
     /// Paths relative to the configured Photo Intake Folder, sorted by path.
     pub photos: Vec<PathBuf>,
+    pub groups: Vec<PhotoReviewGroup>,
+}
+
+#[derive(Debug)]
+pub struct PhotoReviewGroup {
+    pub date: Option<Date>,
+    pub photos: Vec<ReviewPhoto>,
+}
+
+#[derive(Debug)]
+pub struct ReviewPhoto {
+    pub path: PathBuf,
+    pub timestamp: Option<DateTime>,
+    pub exif_timestamp: Option<DateTime>,
+    pub warnings: Vec<PhotoWarning>,
+    pub gps: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PhotoWarning {
+    MissingDate,
+    MissingTime,
+    MetadataConflict,
+}
+
+fn filename_date(path: &Path) -> (Option<Date>, Option<DateTime>) {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return (None, None);
+    };
+    let bytes = name.as_bytes();
+    let mut date_only = None;
+    for i in 0..bytes.len().saturating_sub(7) {
+        if i > 0 && bytes[i - 1].is_ascii_digit() {
+            continue;
+        }
+        let part = &bytes[i..i + 8];
+        if !part.iter().all(u8::is_ascii_digit) || bytes.get(i + 8).is_some_and(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let s = std::str::from_utf8(part).unwrap();
+        let Ok(date) = format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8]).parse::<Date>() else {
+            continue;
+        };
+        let timestamp = bytes.get(i + 8..i + 15).and_then(|time| {
+            if time[0] != b'_'
+                || !time[1..].iter().all(u8::is_ascii_digit)
+                || bytes.get(i + 15).is_some_and(u8::is_ascii_digit)
+            {
+                return None;
+            }
+            let t = std::str::from_utf8(&time[1..]).ok()?;
+            format!("{date}T{}:{}:{}", &t[0..2], &t[2..4], &t[4..6])
+                .parse()
+                .ok()
+        });
+        if timestamp.is_some() {
+            return (Some(date), timestamp);
+        }
+        date_only.get_or_insert(date);
+    }
+    (date_only, None)
+}
+
+fn read_exif(path: &Path) -> Option<exif::Exif> {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(crate::heic::is_heic_extension)
+    {
+        let bytes = fs::read(path).ok()?;
+        let context = libheif_rs::HeifContext::read_from_bytes(&bytes).ok()?;
+        let handle = context.primary_image_handle().ok()?;
+        let mut ids = [0; 16];
+        let count = handle.metadata_block_ids(&mut ids, b"Exif");
+        return ids[..count].iter().find_map(|&id| {
+            let data = handle.metadata(id).ok()?;
+            let offset = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
+            exif::Reader::new()
+                .read_raw(data.get(4 + offset..)?.to_vec())
+                .ok()
+        });
+    }
+    let file = fs::File::open(path).ok()?;
+    exif::Reader::new()
+        .read_from_container(&mut io::BufReader::new(file))
+        .ok()
+}
+
+fn metadata(path: &Path) -> (Option<DateTime>, Option<String>) {
+    let Some(exif) = read_exif(path) else {
+        return (None, None);
+    };
+    let timestamp = [
+        exif::Tag::DateTimeOriginal,
+        exif::Tag::DateTimeDigitized,
+        exif::Tag::DateTime,
+    ]
+    .into_iter()
+    .find_map(|tag| {
+        let field = exif.get_field(tag, exif::In::PRIMARY)?;
+        let exif::Value::Ascii(values) = &field.value else {
+            return None;
+        };
+        let value = std::str::from_utf8(values.first()?).ok()?;
+        let b = value.as_bytes();
+        if b.len() < 19
+            || b[4] != b':'
+            || b[7] != b':'
+            || b[10] != b' '
+            || b[13] != b':'
+            || b[16] != b':'
+            || ![0..4, 5..7, 8..10, 11..13, 14..16, 17..19]
+                .into_iter()
+                .all(|r| b[r].iter().all(u8::is_ascii_digit))
+        {
+            return None;
+        }
+        format!(
+            "{}-{}-{}T{}:{}:{}",
+            &value[0..4],
+            &value[5..7],
+            &value[8..10],
+            &value[11..13],
+            &value[14..16],
+            &value[17..19]
+        )
+        .parse()
+        .ok()
+    });
+    let gps = exif
+        .get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY)
+        .zip(exif.get_field(exif::Tag::GPSLongitude, exif::In::PRIMARY))
+        .map(|(lat, lon)| {
+            format!(
+                "{}, {}",
+                lat.display_value().with_unit(&exif),
+                lon.display_value().with_unit(&exif)
+            )
+        });
+    (timestamp, gps)
+}
+
+fn groups(root: &Path, photos: &[PathBuf], gap_minutes: u64) -> Vec<PhotoReviewGroup> {
+    let mut reviewed: Vec<_> = photos
+        .iter()
+        .map(|path| {
+            let (date, filename_time) = filename_date(path);
+            let (exif_time, gps) = metadata(&root.join(path));
+            let conflict = match (date, filename_time, exif_time) {
+                (Some(_), Some(a), Some(b)) => a != b,
+                (Some(a), None, Some(b)) => a != b.date(),
+                _ => false,
+            };
+            let timestamp = filename_time
+                .or_else(|| exif_time.map(|t| date.map_or(t, |d| d.to_datetime(t.time()))));
+            let date = date.or_else(|| timestamp.map(|t| t.date()));
+            let mut warnings = Vec::new();
+            if conflict {
+                warnings.push(PhotoWarning::MetadataConflict);
+            }
+            if date.is_none() {
+                warnings.push(PhotoWarning::MissingDate);
+            } else if timestamp.is_none() {
+                warnings.push(PhotoWarning::MissingTime);
+            }
+            (
+                date,
+                ReviewPhoto {
+                    path: path.clone(),
+                    timestamp,
+                    exif_timestamp: exif_time,
+                    warnings,
+                    gps,
+                },
+            )
+        })
+        .collect();
+    reviewed.sort_by(|(a_date, a), (b_date, b)| {
+        (a_date.is_none(), a_date, a.timestamp, &a.path).cmp(&(
+            b_date.is_none(),
+            b_date,
+            b.timestamp,
+            &b.path,
+        ))
+    });
+    let mut groups: Vec<PhotoReviewGroup> = Vec::new();
+    let mut previous: Option<DateTime> = None;
+    for (date, photo) in reviewed {
+        let split = match groups.last() {
+            None => true,
+            Some(group) if group.date != date => true,
+            Some(_) => match (previous, photo.timestamp) {
+                (Some(a), Some(b)) => {
+                    b.duration_since(a).as_secs() as u64 > gap_minutes.saturating_mul(60)
+                }
+                (None, None) => false,
+                _ => true,
+            },
+        };
+        if split {
+            groups.push(PhotoReviewGroup {
+                date,
+                photos: Vec::new(),
+            });
+        }
+        previous = photo.timestamp;
+        groups.last_mut().unwrap().photos.push(photo);
+    }
+    groups
 }
 
 /// Checks the proposed organizer and Proof Folder settings before saving them.
@@ -74,7 +285,8 @@ pub fn scan_intake(settings: &Settings) -> Result<Option<IntakeReview>, Notice> 
         }
     }
     photos.sort_unstable();
-    Ok(Some(IntakeReview { photos }))
+    let groups = groups(path, &photos, settings.photo_intake.rolling_gap_minutes);
+    Ok(Some(IntakeReview { photos, groups }))
 }
 
 struct Intake {

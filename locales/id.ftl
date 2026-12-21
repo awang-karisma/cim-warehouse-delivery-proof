@@ -176,6 +176,16 @@ intake-review-count = { $count } Foto Bukti ditemukan
 intake-scan-error = Tidak dapat memindai { $path }: { $detail }
 intake-folder-overlap = Pilih Folder Foto Masuk yang terpisah dari Folder Bukti dan tidak berada di dalam folder keluaran: { $path }
 intake-holding-overlap = Pilih Folder Penampungan Foto di luar Folder Foto Masuk: { $path }
+intake-gap = Jeda tidak aktif: { $minutes } menit
+intake-gap-decrease = − 5 menit
+intake-gap-increase = + 5 menit
+intake-group-heading = Kelompok tinjauan { $number } — { $date }
+intake-unknown-date = Tanggal tidak diketahui
+intake-warning-missing-date = Tanggal tidak ada
+intake-warning-missing-time = Waktu pengambilan tidak ada
+intake-warning-conflict = Nama file dan EXIF berbeda
+intake-gps-evidence = Bukti GPS
+intake-candidate-time = Perkiraan waktu pengambilan: { $time }
 
 settings-edit = Ubah pengaturan
 

@@ -197,6 +197,16 @@ intake-review-count = { $count ->
 intake-scan-error = Could not scan { $path }: { $detail }
 intake-folder-overlap = Choose a Photo Intake Folder separate from the Proof Folder and not inside a managed output folder: { $path }
 intake-holding-overlap = Choose a Photo Holding Folder outside the Photo Intake Folder: { $path }
+intake-gap = Inactivity gap: { $minutes } minutes
+intake-gap-decrease = − 5 min
+intake-gap-increase = + 5 min
+intake-group-heading = Review group { $number } — { $date }
+intake-unknown-date = Date unknown
+intake-warning-missing-date = Missing date
+intake-warning-missing-time = Missing capture time
+intake-warning-conflict = Filename and EXIF disagree
+intake-gps-evidence = GPS evidence
+intake-candidate-time = Candidate capture time: { $time }
 
 settings-edit = Edit setup
 

@@ -147,3 +147,195 @@ fn excludes_managed_output_configured_via_an_alias() {
     let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
     assert_eq!(review.photos, [PathBuf::from("active.jpg")]);
 }
+
+#[test]
+fn groups_photos_by_rolling_capture_gap() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    for name in [
+        "IMG_20260101_090000.jpg",
+        "20260101_092900.jpg",
+        "20260101_095800.jpg",
+        "20260101_110000.jpg",
+    ] {
+        file(&intake, name);
+    }
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    assert_eq!(review.groups.len(), 2);
+    assert_eq!(review.groups[0].photos.len(), 3);
+    assert_eq!(review.groups[1].photos.len(), 1);
+}
+
+#[test]
+fn date_only_and_missing_dates_are_reviewable() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    for name in ["20260101.jpg", "IMG_20260101.jpg", "unknown.jpg"] {
+        file(&intake, name);
+    }
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let dated = review.groups.iter().find(|g| g.date.is_some()).unwrap();
+    assert_eq!(dated.photos.len(), 2);
+    assert!(dated.photos.iter().all(|p| {
+        p.warnings
+            .contains(&photo_organizer::PhotoWarning::MissingTime)
+    }));
+    let missing = review.groups.iter().find(|g| g.date.is_none()).unwrap();
+    assert!(
+        missing.photos[0]
+            .warnings
+            .contains(&photo_organizer::PhotoWarning::MissingDate)
+    );
+}
+
+#[test]
+fn exif_rescues_and_corroborates_filenames() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    fs::create_dir_all(&intake).unwrap();
+    // A JPEG APP1 Exif segment with one TIFF DateTime field.
+    let mut tiff = b"II\x2a\0\x08\0\0\0\x01\0\x32\x01\x02\0\x14\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+    tiff.extend_from_slice(b"2026:01:01 09:00:00\0");
+    let mut jpeg = b"\xff\xd8\xff\xe1".to_vec();
+    jpeg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(b"\xff\xd9");
+    for name in [
+        "unknown.jpg",
+        "20260101.jpg",
+        "20260101_100000.jpg",
+        "20260101_090000.jpg",
+        "20260102.jpg",
+        "20261301_090000.jpg",
+    ] {
+        fs::write(intake.join(name), &jpeg).unwrap();
+    }
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let photos: Vec<_> = review.groups.iter().flat_map(|g| &g.photos).collect();
+    let get = |name: &str| photos.iter().find(|p| p.path == Path::new(name)).unwrap();
+    assert_eq!(
+        get("unknown.jpg").timestamp.unwrap().to_string(),
+        "2026-01-01T09:00:00"
+    );
+    assert!(get("20260101.jpg").warnings.is_empty());
+    assert!(get("20260101_090000.jpg").warnings.is_empty());
+    let conflict = get("20260101_100000.jpg");
+    assert_eq!(
+        conflict.timestamp.unwrap().to_string(),
+        "2026-01-01T10:00:00"
+    );
+    assert!(
+        conflict
+            .warnings
+            .contains(&photo_organizer::PhotoWarning::MetadataConflict)
+    );
+    let date_conflict = get("20260102.jpg");
+    assert_eq!(
+        date_conflict.timestamp.unwrap().to_string(),
+        "2026-01-02T09:00:00"
+    );
+    assert!(
+        date_conflict
+            .warnings
+            .contains(&photo_organizer::PhotoWarning::MetadataConflict)
+    );
+    assert_eq!(
+        get("20261301_090000.jpg").timestamp.unwrap().to_string(),
+        "2026-01-01T09:00:00"
+    );
+}
+
+#[test]
+fn configurable_gap_uses_strict_boundary_and_survives_settings_reload() {
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    for name in [
+        "20260101_090000.jpg",
+        "20260101_091000.jpg",
+        "20260101_092001.jpg",
+    ] {
+        file(&intake, name);
+    }
+    settings.photo_intake.rolling_gap_minutes = 10;
+    let path = temp.path().join("gap.json");
+    settings.save(&path).unwrap();
+    let settings = Settings::load(&path).unwrap();
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    assert_eq!(review.groups.len(), 2);
+    assert_eq!(review.groups[0].photos.len(), 2);
+}
+
+#[test]
+fn gps_is_evidence_not_a_grouping_factor() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    fs::create_dir_all(&intake).unwrap();
+    let mut tiff = b"II\x2a\0\x08\0\0\0\x01\0\x25\x88\x04\0\x01\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+    tiff.extend_from_slice(b"\x04\0");
+    tiff.extend_from_slice(b"\x01\0\x02\0\x02\0\0\0S\0\0\0");
+    tiff.extend_from_slice(b"\x02\0\x05\0\x03\0\0\0\x50\0\0\0");
+    tiff.extend_from_slice(b"\x03\0\x02\0\x02\0\0\0E\0\0\0");
+    tiff.extend_from_slice(b"\x04\0\x05\0\x03\0\0\0\x68\0\0\0");
+    tiff.extend_from_slice(b"\0\0\0\0");
+    for n in [8u32, 30, 0, 115, 12, 0] {
+        tiff.extend_from_slice(&n.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+    }
+    let mut jpeg = b"\xff\xd8\xff\xe1".to_vec();
+    jpeg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(b"\xff\xd9");
+    fs::write(intake.join("20260101_090000.jpg"), jpeg).unwrap();
+    file(&intake, "20260101_090100.jpg");
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    assert_eq!(review.groups.len(), 1);
+    let gps = review.groups[0].photos[0].gps.as_ref().unwrap();
+    assert!(gps.contains('8') && gps.contains("115"), "{gps}");
+}
+
+#[test]
+fn full_filename_timestamp_takes_precedence_over_earlier_date() {
+    let (temp, settings) = fixture();
+    file(
+        &temp.path().join("intake"),
+        "20250101_export_20260101_090000.jpg",
+    );
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    assert_eq!(
+        review.groups[0].photos[0].timestamp.unwrap().to_string(),
+        "2026-01-01T09:00:00"
+    );
+}
+
+#[test]
+fn png_heic_and_heif_exif_supply_capture_time() {
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    fs::create_dir_all(&intake).unwrap();
+    fs::write(
+        intake.join("photo.png"),
+        include_bytes!("fixtures/organizer-exif.png"),
+    )
+    .unwrap();
+    for name in ["photo.heic", "photo.heif"] {
+        fs::write(
+            intake.join(name),
+            include_bytes!("fixtures/organizer-exif.heic"),
+        )
+        .unwrap();
+    }
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let photos: Vec<_> = review.groups.iter().flat_map(|g| &g.photos).collect();
+    assert_eq!(photos.len(), 3);
+    for photo in photos {
+        assert_eq!(
+            photo.timestamp.unwrap().to_string(),
+            "2026-01-01T09:00:00",
+            "{}",
+            photo.path.display()
+        );
+        assert!(photo.warnings.is_empty());
+    }
+}

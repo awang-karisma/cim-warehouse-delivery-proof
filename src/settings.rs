@@ -48,7 +48,7 @@ pub struct Settings {
     pub photo_intake: PhotoIntakeSettings,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PhotoIntakeSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,6 +57,18 @@ pub struct PhotoIntakeSettings {
     pub duplicates_folder: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holding_folder: Option<PathBuf>,
+    pub rolling_gap_minutes: u64,
+}
+
+impl Default for PhotoIntakeSettings {
+    fn default() -> Self {
+        Self {
+            intake_folder: None,
+            duplicates_folder: None,
+            holding_folder: None,
+            rolling_gap_minutes: 30,
+        }
+    }
 }
 
 fn default_start_on_boot() -> bool {

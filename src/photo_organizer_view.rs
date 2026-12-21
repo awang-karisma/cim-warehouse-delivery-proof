@@ -7,7 +7,9 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use warehouse_delivery_proof::photo_organizer::{IntakeReview, scan_intake, validate_folders};
+use warehouse_delivery_proof::photo_organizer::{
+    IntakeReview, PhotoWarning, scan_intake, validate_folders,
+};
 use warehouse_delivery_proof::settings::{PhotoIntakeSettings, Settings, settings_path};
 
 use crate::i18n::Message;
@@ -117,6 +119,32 @@ impl PhotoOrganizerView {
         }
     }
 
+    fn adjust_gap(&mut self, increase: bool) {
+        let path = settings_path();
+        let result = (|| {
+            let mut settings =
+                Settings::load(&path).map_err(|error| Message::from(error.notice()))?;
+            let gap = &mut settings.photo_intake.rolling_gap_minutes;
+            *gap = if increase {
+                gap.saturating_add(5)
+            } else {
+                gap.saturating_sub(5)
+            };
+            settings
+                .save(&path)
+                .map_err(|detail| Message::new("intake-save-error").arg("detail", detail))?;
+            Ok(settings.photo_intake)
+        })();
+        match result {
+            Ok(folders) => {
+                self.folders = Some(folders);
+                self.review = None;
+                self.folder_error = None;
+            }
+            Err(error) => self.folder_error = Some(error),
+        }
+    }
+
     fn scan(&mut self, cx: &mut Context<Self>) {
         self.scanning = true;
         self.review = None;
@@ -175,20 +203,95 @@ impl PhotoOrganizerView {
             )
             .children(status.map(Label::new))
             .when(count > 0, |list| {
+                let Some(Ok(review)) = &self.review else {
+                    return list;
+                };
+                let rows = review
+                    .groups
+                    .iter()
+                    .map(|group| {
+                        1 + group
+                            .photos
+                            .iter()
+                            .map(|p| {
+                                1 + usize::from(p.timestamp.is_some())
+                                    + p.warnings.len()
+                                    + usize::from(p.gps.is_some())
+                            })
+                            .sum::<usize>()
+                    })
+                    .sum::<usize>();
                 list.child(
                     uniform_list(
                         "intake-photos",
-                        count,
+                        rows,
                         cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
                             let Some(Ok(review)) = &view.review else {
                                 return Vec::new();
                             };
+                            let mut items = Vec::new();
+                            for (index, group) in review.groups.iter().enumerate() {
+                                let date = group.date.map_or_else(
+                                    || cx.t("intake-unknown-date").to_string(),
+                                    |d| d.to_string(),
+                                );
+                                let heading = cx.message(
+                                    &Message::new("intake-group-heading")
+                                        .arg("number", index + 1)
+                                        .arg("date", date),
+                                );
+                                items.push((heading.to_string(), None));
+                                for photo in &group.photos {
+                                    let path = photo.path.to_string_lossy().into_owned();
+                                    items.push((path.clone(), Some(path)));
+                                    if let Some(timestamp) = photo.timestamp {
+                                        items.push((
+                                            cx.message(
+                                                &Message::new("intake-candidate-time")
+                                                    .arg("time", timestamp.to_string()),
+                                            )
+                                            .to_string(),
+                                            None,
+                                        ));
+                                    }
+                                    for warning in &photo.warnings {
+                                        let key = match warning {
+                                            PhotoWarning::MissingDate => {
+                                                "intake-warning-missing-date"
+                                            }
+                                            PhotoWarning::MissingTime => {
+                                                "intake-warning-missing-time"
+                                            }
+                                            PhotoWarning::MetadataConflict => {
+                                                "intake-warning-conflict"
+                                            }
+                                        };
+                                        let text = if *warning == PhotoWarning::MetadataConflict {
+                                            format!(
+                                                "{}: {}",
+                                                cx.t(key),
+                                                photo
+                                                    .exif_timestamp
+                                                    .map(|t| t.to_string())
+                                                    .unwrap_or_default()
+                                            )
+                                        } else {
+                                            cx.t(key).to_string()
+                                        };
+                                        items.push((text, None));
+                                    }
+                                    if let Some(gps) = &photo.gps {
+                                        items.push((
+                                            format!("{}: {gps}", cx.t("intake-gps-evidence")),
+                                            None,
+                                        ));
+                                    }
+                                }
+                            }
                             let copy = cx.t("intake-copy-path");
                             range
                                 .map(|index| {
-                                    let path = SharedString::from(
-                                        review.photos[index].to_string_lossy().into_owned(),
-                                    );
+                                    let (text, path) = &items[index];
                                     h_flex()
                                         .id(index)
                                         .w_full()
@@ -202,24 +305,25 @@ impl PhotoOrganizerView {
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .text_ellipsis_middle()
-                                                .child(path.clone()),
+                                                .child(SharedString::from(text.clone())),
                                         )
-                                        .child(
+                                        .children(path.as_ref().map(|path| {
+                                            let path = path.clone();
                                             Button::new("intake-copy-path")
                                                 .label(copy.clone())
                                                 .ghost()
                                                 .small()
                                                 .on_click(move |_, _, cx| {
                                                     cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(path.to_string()),
+                                                        ClipboardItem::new_string(path.clone()),
                                                     );
-                                                }),
-                                        )
+                                                })
+                                        }))
                                 })
                                 .collect()
                         }),
                     )
-                    .h(px(PHOTO_ROW_HEIGHT * count.min(8) as f32))
+                    .h(px(PHOTO_ROW_HEIGHT * rows.min(8) as f32))
                     .border_1()
                     .border_color(cx.theme().border),
                 )
@@ -270,6 +374,31 @@ impl Render for PhotoOrganizerView {
                         ),
                 );
             }
+            folders = folders.child(
+                h_flex()
+                    .gap_2()
+                    .child(Label::new(cx.message(
+                        &Message::new("intake-gap").arg("minutes", config.rolling_gap_minutes),
+                    )))
+                    .child(
+                        Button::new("intake-gap-decrease")
+                            .label(cx.t("intake-gap-decrease"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adjust_gap(false);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("intake-gap-increase")
+                            .label(cx.t("intake-gap-increase"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adjust_gap(true);
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
         GroupBox::new()
             .title(Label::new(cx.t("intake-heading")))
