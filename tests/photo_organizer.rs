@@ -32,6 +32,476 @@ fn file(root: &Path, relative: &str) {
 }
 
 #[test]
+fn date_only_photo_requires_explicit_date_review_before_confirmation() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101.jpg");
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(review, vec!["Customer".into()]);
+    session.select_customer(0, "Customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
+            .is_err()
+    );
+    assert!(temp.path().join("intake/20260101.jpg").exists());
+    session
+        .confirm_date(0, jiff::civil::date(2026, 1, 1))
+        .unwrap();
+    assert!(
+        session
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+}
+
+#[test]
+fn conflict_requires_review_and_acknowledgement_survives_resume() {
+    use warehouse_delivery_proof::{
+        proof_forum::fake::FakeProofForum, upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    let intake = temp.path().join("intake");
+    fs::create_dir_all(&intake).unwrap();
+    fs::write(
+        intake.join("20260102_100000.png"),
+        include_bytes!("fixtures/organizer-exif.png"),
+    )
+    .unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let forum = FakeProofForum::new();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .is_err()
+    );
+    session
+        .confirm_date(0, jiff::civil::date(2026, 1, 1))
+        .unwrap();
+    session.save_draft(&settings, &ledger).unwrap();
+    let mut resumed = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert!(
+        resumed
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert!(
+        settings
+            .proof_folder
+            .join("Customer/2026-01-01/20260102_100000.png")
+            .exists()
+    );
+}
+
+#[test]
+fn new_similar_post_requires_fresh_explicit_decision() {
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let forum = FakeProofForum::new();
+    forum.create_customer_post("Customer A", "proof").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.refresh_catalog(&settings, &forum).unwrap();
+    assert!(session.create_customer(0, "Customer A").is_err());
+    session.create_customer(0, "customer  a").unwrap();
+    forum.create_customer_post("CUSTOMER A", "proof").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .is_err()
+    );
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+    session.create_customer(0, "customer  a").unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+}
+
+#[test]
+fn one_post_cannot_be_assigned_to_two_provisional_customer_names() {
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    fs::write(temp.path().join("intake/20260101_120000.jpg"), b"second").unwrap();
+    let forum = FakeProofForum::new();
+    let post = forum.create_customer_post("Customer A", "proof").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.refresh_catalog(&settings, &forum).unwrap();
+    session.create_customer(0, "Customer  A").unwrap();
+    session.create_customer(1, "Customer   A").unwrap();
+    session.link_post(0, &post.id).unwrap();
+    session.link_post(1, &post.id).unwrap();
+    let ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let review = session.final_review(&ledger).unwrap();
+    assert!(
+        review
+            .blockers
+            .iter()
+            .any(|blocker| blocker == "Customer Post is assigned to multiple Customers")
+    );
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+    assert!(temp.path().join("intake/20260101_120000.jpg").exists());
+}
+
+#[test]
+fn retry_survives_first_upload_linking_a_new_customer() {
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let forum = FakeProofForum::new();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.refresh_catalog(&settings, &forum).unwrap();
+    session.create_customer(0, "Customer").unwrap();
+    let destination = settings
+        .proof_folder
+        .join("Customer/2026-01-01/20260101_100000.jpg");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::write(&destination, b"different").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert_eq!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .unwrap()
+            .failures
+            .len(),
+        1
+    );
+    let post = forum.create_customer_post("Customer", "Customer").unwrap();
+    ledger.record_customer_post("Customer", &post.id).unwrap();
+    fs::remove_file(&destination).unwrap();
+    let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert_eq!(fs::read(destination).unwrap(), b"unchanged");
+}
+
+#[test]
+fn a_post_already_linked_to_another_customer_cannot_be_reassigned() {
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let forum = FakeProofForum::new();
+    let post = forum.create_customer_post("Customer", "proof").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.refresh_catalog(&settings, &forum).unwrap();
+    session.link_post(0, &post.id).unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    ledger.record_customer_post("Other", &post.id).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .is_err()
+    );
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+    assert_eq!(ledger.customer_post("Other").unwrap(), Some(post.id));
+}
+
+#[test]
+fn organizer_preserves_an_explicitly_kept_discord_name_after_folder_rename() {
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock, proof_forum::fake::FakeProofForum, upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&settings.proof_folder, "Old/2026-01-01/old.jpg");
+    let forum = Arc::new(FakeProofForum::new());
+    let db = temp.path().join("ledger.sqlite3");
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        &db,
+        Arc::new(FixedClock(jiff::civil::date(2026, 12, 18))),
+    );
+    engine.upload_pass().unwrap();
+    fs::rename(
+        settings.proof_folder.join("Old"),
+        settings.proof_folder.join("New"),
+    )
+    .unwrap();
+    engine.scan().unwrap();
+    engine.decide_customer_rename("New", false).unwrap();
+    file(&temp.path().join("intake"), "20260102_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["New".into()],
+    );
+    session.select_customer(0, "New").unwrap();
+    let mut ledger = UploadLedger::open(&db).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, forum.as_ref())
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert_eq!(forum.customer_posts()[0].title, "Old");
+    assert!(
+        settings
+            .proof_folder
+            .join("New/2026-01-02/20260102_100000.jpg")
+            .exists()
+    );
+}
+
+#[test]
+fn customer_catalog_includes_remote_posts_and_requires_an_explicit_identity() {
+    use warehouse_delivery_proof::proof_forum::{ProofForum, fake::FakeProofForum};
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let forum = FakeProofForum::new();
+    let post = forum
+        .create_customer_post("Puskesmas Ubung", "proof")
+        .unwrap();
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(review, vec![]);
+    session.refresh_catalog(&settings, &forum).unwrap();
+    assert_eq!(
+        session.similar_customers("puskesmas  ubung"),
+        ["Puskesmas Ubung"]
+    );
+    session.link_post(0, &post.id).unwrap();
+    assert_eq!(
+        session.groups[0].customer.as_deref(),
+        Some("Puskesmas Ubung")
+    );
+}
+
+#[test]
+fn duplicate_titles_require_choice_and_use_the_chosen_post_id() {
+    use jiff::civil::date;
+    use std::sync::Arc;
+    use warehouse_delivery_proof::{
+        clock::FixedClock,
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_engine::UploadEngine,
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let forum = Arc::new(FakeProofForum::new());
+    forum.create_customer_post("Customer", "first").unwrap();
+    let chosen = forum.create_customer_post("Customer", "second").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec![],
+    );
+    session.refresh_catalog(&settings, forum.as_ref()).unwrap();
+    session.select_customer(0, "Customer").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, forum.as_ref())
+            .is_err()
+    );
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+    session.link_post(0, &chosen.id).unwrap();
+    session.save_draft(&settings, &ledger).unwrap();
+    let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
+        .unwrap()
+        .unwrap();
+    let result = session
+        .confirm_with_forum(&settings, &mut ledger, forum.as_ref())
+        .unwrap();
+    assert!(result.failures.is_empty());
+    assert_eq!(
+        ledger.customer_post("Customer").unwrap(),
+        Some(chosen.id.clone())
+    );
+    drop(ledger);
+    let engine = UploadEngine::new(
+        &settings.proof_folder,
+        forum.clone(),
+        temp.path().join("ledger.sqlite3"),
+        Arc::new(FixedClock(date(2026, 12, 18))),
+    );
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 1);
+    let posts = forum.customer_posts();
+    assert_eq!(posts[0].messages.len(), 1);
+    assert_eq!(posts[1].id, chosen.id);
+    assert_eq!(posts[1].messages.len(), 2);
+}
+
+#[test]
+fn final_review_reports_photo_warnings_and_hold_choices() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101.jpg");
+    fs::write(temp.path().join("intake/unknown.jpg"), b"another photo").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    session.hold_group(1).unwrap();
+    let ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let review = session.final_review(&ledger).unwrap();
+    assert_eq!(review.groups[0].customer, Some("Customer"));
+    assert_eq!(review.held.len(), 1);
+    assert!(!review.blockers.is_empty());
+    session
+        .confirm_date(0, jiff::civil::date(2026, 1, 1))
+        .unwrap();
+    assert!(session.final_review(&ledger).unwrap().blockers.is_empty());
+}
+
+#[test]
+fn older_draft_is_preserved_but_requires_explicit_customer_reconfirmation() {
+    use warehouse_delivery_proof::{
+        proof_forum::fake::FakeProofForum, upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let mut old = serde_json::to_value(session).unwrap();
+    let object = old.as_object_mut().unwrap();
+    for key in [
+        "reviewed_dates",
+        "catalog_posts",
+        "selected_posts",
+        "approved_posts",
+        "chosen_customers",
+    ] {
+        object.remove(key);
+    }
+    let mut resumed: photo_organizer::OrganizationSession = serde_json::from_value(old).unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let forum = FakeProofForum::new();
+    assert!(
+        resumed
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .is_err()
+    );
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+    resumed.select_customer(0, "Customer").unwrap();
+    assert!(
+        resumed
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+}
+
+#[test]
+fn existing_provisional_folder_can_be_explicitly_kept_separate_from_similar_post() {
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    fs::create_dir_all(settings.proof_folder.join("customer a")).unwrap();
+    let forum = FakeProofForum::new();
+    forum.create_customer_post("Customer A", "proof").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["customer a".into()],
+    );
+    session.refresh_catalog(&settings, &forum).unwrap();
+    session.select_customer(0, "customer a").unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .is_err()
+    );
+    session.create_customer(0, "customer a").unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .unwrap()
+            .failures
+            .is_empty()
+    );
+    assert_eq!(ledger.customer_post("customer a").unwrap(), None);
+}
+
+#[test]
+fn confirmation_refuses_to_move_when_forum_is_unavailable() {
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForumError, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    let forum = FakeProofForum::new();
+    forum.fail_next_call(ProofForumError::Unauthorized);
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    assert!(
+        session
+            .confirm_with_forum(&settings, &mut ledger, &forum)
+            .is_err()
+    );
+    assert!(temp.path().join("intake/20260101_100000.jpg").exists());
+}
+
+#[test]
 fn exact_duplicates_are_separated_before_customer_assignment() {
     let (temp, settings) = fixture();
     let intake = temp.path().join("intake");
@@ -72,7 +542,13 @@ fn confirmation_preserves_duplicate_and_held_photos_with_reasons() {
     session.select_customer(0, "Customer").unwrap();
     session.hold_group(1).unwrap();
     let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert!(result.failures.is_empty());
     assert_eq!(
         fs::read(temp.path().join("duplicates/b/20260101_100000.jpg")).unwrap(),
@@ -104,7 +580,11 @@ fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
     initial.hold_group(0).unwrap();
     assert!(
         initial
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -122,7 +602,9 @@ fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
     assert!(selected[0].exists());
     photo_organizer::OrganizationSession::cancel_draft(&settings, &ledger).unwrap();
     assert!(selected[0].exists());
-    review.groups[0].date = Some("2026-01-01".parse().unwrap());
+    review
+        .confirm_date(0, "2026-01-01".parse().unwrap())
+        .unwrap();
     review.create_customer(0, "Customer").unwrap();
     let destination = settings
         .proof_folder
@@ -130,7 +612,11 @@ fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
     file(&settings.proof_folder, "Customer/2026-01-01/missing-a.jpg");
     assert_eq!(
         review
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -143,7 +629,11 @@ fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
         .unwrap();
     assert!(
         review
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -173,7 +663,11 @@ fn holding_a_selected_held_photo_again_updates_its_recoverable_reason() {
     session.hold_group(0).unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -189,7 +683,11 @@ fn holding_a_selected_held_photo_again_updates_its_recoverable_reason() {
     fs::write(&selected[0], b"changed").unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -202,7 +700,11 @@ fn holding_a_selected_held_photo_again_updates_its_recoverable_reason() {
     fs::write(&selected[0], b"unchanged").unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -233,7 +735,11 @@ fn accepted_move_recovers_after_restart_without_accepting_conflicting_bytes() {
     let mut ledger = UploadLedger::open(&db).unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -251,11 +757,23 @@ fn accepted_move_recovers_after_restart_without_accepting_conflicting_bytes() {
     let mut session = photo_organizer::OrganizationSession::load_draft(&settings, &ledger)
         .unwrap()
         .unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert!(!result.failures.is_empty());
     assert_eq!(fs::read(&destination).unwrap(), b"conflict");
     fs::write(&destination, b"unchanged").unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert!(result.failures.is_empty());
     assert_eq!(fs::read(destination).unwrap(), b"unchanged");
     assert_eq!(
@@ -284,7 +802,11 @@ fn interrupted_copy_never_removes_a_changed_source() {
     let mut ledger = UploadLedger::open(&db).unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -305,7 +827,11 @@ fn interrupted_copy_never_removes_a_changed_source() {
         .unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -316,7 +842,11 @@ fn interrupted_copy_never_removes_a_changed_source() {
     fs::write(&source, b"unchanged").unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -345,7 +875,11 @@ fn duplicate_collision_survives_restart_and_can_be_retried() {
     let mut ledger = UploadLedger::open(&db).unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -364,7 +898,13 @@ fn duplicate_collision_survives_restart_and_can_be_retried() {
         .unwrap();
     assert_eq!(session.failures.len(), 1);
     fs::remove_file(duplicates.join("b/20260101_100000.jpg")).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert!(result.failures.is_empty());
     assert_eq!(
         result.duplicates[0].retained,
@@ -395,7 +935,11 @@ fn holding_collision_remains_visible_and_retryable_after_restart() {
     let mut ledger = UploadLedger::open(&db).unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -413,7 +957,11 @@ fn holding_collision_remains_visible_and_retryable_after_restart() {
     fs::remove_file(holding.join("missing.jpg")).unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -466,7 +1014,13 @@ fn confirmation_rejects_redirected_intake_and_delivery_directories() {
     let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
     fs::rename(intake.join("phone"), temp.path().join("outside")).unwrap();
     symlink(temp.path().join("outside"), intake.join("phone")).unwrap();
-    let report = session.confirm(&settings, &mut ledger).unwrap();
+    let report = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert_eq!(report.failures.len(), 1);
     assert!(temp.path().join("outside/20260101_100000.jpg").exists());
     fs::remove_file(intake.join("phone")).unwrap();
@@ -479,7 +1033,13 @@ fn confirmation_rejects_redirected_intake_and_delivery_directories() {
         settings.proof_folder.join("Customer"),
     )
     .unwrap();
-    let report = session.confirm(&settings, &mut ledger).unwrap();
+    let report = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert_eq!(report.failures.len(), 1);
     assert!(intake.join("phone/20260101_100000.jpg").exists());
     assert!(!temp.path().join("outside/2026-01-01").exists());
@@ -498,7 +1058,13 @@ fn case_only_new_customer_cannot_reuse_existing_customer_folder() {
     );
     session.create_customer(0, "customer").unwrap();
     let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert_eq!(result.failures.len(), 1);
     assert!(temp.path().join("intake/20260101_100000.jpg").exists());
     assert!(!settings.proof_folder.join("Customer/2026-01-01").exists());
@@ -519,7 +1085,13 @@ fn confirmation_merges_groups_and_persists_responsible_staff() {
     session.select_customer(1, "Customer").unwrap();
     let db = temp.path().join("ledger.sqlite3");
     let mut ledger = UploadLedger::open(&db).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert!(result.failures.is_empty());
     assert_eq!(result.moved.len(), 2);
     let delivery = temp.path().join("proof/Customer/2026-01-01");
@@ -595,7 +1167,13 @@ fn failed_collision_stays_retryable_without_clobbering_existing_photo() {
     );
     session.select_customer(0, "Customer").unwrap();
     let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert_eq!(result.failures.len(), 1);
     assert!(result.moved.is_empty());
     assert_eq!(fs::read(&destination).unwrap(), b"existing");
@@ -606,7 +1184,11 @@ fn failed_collision_stays_retryable_without_clobbering_existing_photo() {
     fs::write(&destination, b"unchanged").unwrap();
     assert_eq!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .len(),
@@ -617,14 +1199,23 @@ fn failed_collision_stays_retryable_without_clobbering_existing_photo() {
         b"unchanged"
     );
     fs::remove_file(&destination).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
     assert!(result.failures.is_empty());
     assert_eq!(fs::read(destination).unwrap(), b"unchanged");
 }
 
 #[test]
 fn confirmation_writes_marker_only_for_known_customer_post() {
-    use warehouse_delivery_proof::{proof_forum::CustomerPostId, upload_ledger::UploadLedger};
+    use warehouse_delivery_proof::{
+        proof_forum::{ProofForum, fake::FakeProofForum},
+        upload_ledger::UploadLedger,
+    };
     let (temp, settings) = fixture();
     file(&temp.path().join("intake"), "20260101_100000.jpg");
     let mut session = photo_organizer::OrganizationSession::new(
@@ -633,10 +1224,12 @@ fn confirmation_writes_marker_only_for_known_customer_post() {
     );
     session.select_customer(0, "Customer").unwrap();
     let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
-    ledger
-        .record_customer_post("Customer", &CustomerPostId("123".into()))
+    let forum = FakeProofForum::new();
+    let post = forum.create_customer_post("Customer", "Customer").unwrap();
+    ledger.record_customer_post("Customer", &post.id).unwrap();
+    let result = session
+        .confirm_with_forum(&settings, &mut ledger, &forum)
         .unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
     assert!(result.failures.is_empty());
     assert!(temp.path().join("proof/Customer/.metadata").is_file());
 }
@@ -656,7 +1249,15 @@ fn incomplete_review_never_moves_and_explicit_new_customer_is_distinct() {
     assert_eq!(session.similar_customers("customer  a"), ["Customer A"]);
     session.create_customer(0, "customer  a").unwrap();
     let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
-    assert!(session.confirm(&settings, &mut ledger).is_err());
+    assert!(
+        session
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
+            .is_err()
+    );
     assert!(intake.join("20260101_100000.jpg").exists());
     assert!(!settings.proof_folder.exists());
 }
@@ -690,7 +1291,11 @@ fn confirmed_create_new_reuses_only_reviewed_similarity_decisions() {
         .unwrap();
     assert!(
         resumed
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -736,7 +1341,11 @@ fn confirmed_create_new_uploads_without_a_second_decision() {
     session.create_customer(0, "Customer  A").unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -772,7 +1381,11 @@ fn per_delivery_override_survives_reopening() {
     let mut ledger = UploadLedger::open(&db).unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()
@@ -1208,7 +1821,9 @@ fn confirmed_session_uploads_only_retained_photos_to_the_linked_post() {
     );
     session.select_customer(0, "Customer").unwrap();
     session.hold_group(1).unwrap();
-    let result = session.confirm(&settings, &mut ledger).unwrap();
+    let result = session
+        .confirm_with_forum(&settings, &mut ledger, forum.as_ref())
+        .unwrap();
     assert!(result.failures.is_empty());
     drop(ledger);
 
@@ -1296,7 +1911,7 @@ fn organized_photo_matching_migrated_name_based_upload_is_not_uploaded_again() {
     session.select_customer(0, "Customer").unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(&settings, &mut ledger, forum.as_ref())
             .unwrap()
             .failures
             .is_empty()
@@ -1342,7 +1957,11 @@ fn failed_upload_of_organized_photo_remains_pending_and_retries() {
     session.select_customer(0, "Customer").unwrap();
     assert!(
         session
-            .confirm(&settings, &mut ledger)
+            .confirm_with_forum(
+                &settings,
+                &mut ledger,
+                &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new()
+            )
             .unwrap()
             .failures
             .is_empty()

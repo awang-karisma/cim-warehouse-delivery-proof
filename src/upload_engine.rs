@@ -712,7 +712,8 @@ fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError>
         .collect()
 }
 
-fn normalize_customer(name: &str) -> String {
+/// Case- and whitespace-insensitive Customer comparison used for identity warnings.
+pub fn normalize_customer(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(|c| c.to_lowercase())

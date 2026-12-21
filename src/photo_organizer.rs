@@ -9,6 +9,8 @@ use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::proof_forum::{CustomerPostId, ProofForum};
+use crate::upload_engine::normalize_customer;
 use crate::upload_ledger::UploadLedger;
 use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
 
@@ -106,6 +108,18 @@ pub struct OrganizationSession {
     held_hashes: std::collections::HashMap<PathBuf, String>,
     #[serde(default)]
     accepted_moves: std::collections::HashMap<PathBuf, AcceptedMove>,
+    #[serde(default)]
+    reviewed_dates: std::collections::HashMap<PathBuf, Date>,
+    #[serde(default)]
+    catalog_posts: Vec<CatalogPost>,
+    #[serde(default)]
+    selected_posts: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    approved_posts: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default)]
+    chosen_customers: std::collections::HashSet<String>,
+    #[serde(default)]
+    started_new_customers: std::collections::HashSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,6 +134,29 @@ pub struct OrganizationGroup {
     pub photos: Vec<ReviewPhoto>,
     pub customer: Option<String>,
     pub staff_override: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CatalogPost {
+    pub id: String,
+    pub title: String,
+}
+
+/// A service-owned snapshot of what confirmation will do and why it is blocked.
+pub struct FinalReview<'a> {
+    pub groups: Vec<FinalGroup<'a>>,
+    pub duplicates: &'a [DuplicatePhoto],
+    pub held: &'a [PendingHold],
+    pub failures: &'a [MoveFailure],
+    pub blockers: Vec<String>,
+}
+
+pub struct FinalGroup<'a> {
+    pub customer: Option<&'a str>,
+    pub date: Option<Date>,
+    pub staff: Option<&'a str>,
+    pub photos: &'a [ReviewPhoto],
+    pub post_id: Option<String>,
 }
 
 pub struct Confirmation {
@@ -436,6 +473,12 @@ impl OrganizationSession {
             created_customer_similarities: Default::default(),
             holding_root: None,
             held_hashes: Default::default(),
+            reviewed_dates: Default::default(),
+            catalog_posts: Vec::new(),
+            selected_posts: Default::default(),
+            approved_posts: Default::default(),
+            chosen_customers: Default::default(),
+            started_new_customers: Default::default(),
             accepted_moves: Default::default(),
         }
     }
@@ -590,14 +633,96 @@ impl OrganizationSession {
         Ok(())
     }
 
-    pub fn similar_customers(&self, name: &str) -> Vec<String> {
-        fn normalized(s: &str) -> String {
-            s.split_whitespace().collect::<String>().to_lowercase()
+    /// Explicitly accept a date, including any conflicting or missing metadata.
+    pub fn confirm_date(&mut self, index: usize, date: Date) -> Result<(), String> {
+        let group = self.groups.get_mut(index).ok_or("Unknown group")?;
+        group.date = Some(date);
+        for photo in &group.photos {
+            self.reviewed_dates.insert(photo.path.clone(), date);
         }
-        let name = normalized(name);
+        Ok(())
+    }
+
+    pub fn set_session_staff(&mut self, staff: Option<String>) {
+        self.session_staff = staff;
+    }
+
+    pub fn set_staff_override(
+        &mut self,
+        index: usize,
+        staff: Option<String>,
+    ) -> Result<(), String> {
+        self.groups
+            .get_mut(index)
+            .ok_or("Unknown group")?
+            .staff_override = staff;
+        Ok(())
+    }
+
+    /// Refreshes the catalog from the configured Proof Forum; failures are never hidden.
+    pub fn refresh_catalog(
+        &mut self,
+        settings: &Settings,
+        forum: &dyn ProofForum,
+    ) -> Result<(), String> {
+        let posts = forum
+            .list_customer_posts()
+            .map_err(|error| error.to_string())?;
+        let mut customers = known_customers(settings).map_err(|error| error.to_string())?;
+        for post in &posts {
+            if !customers.contains(&post.title) {
+                customers.push(post.title.clone());
+            }
+        }
+        for group in &self.groups {
+            if let Some(customer) = &group.customer
+                && !customers.contains(customer)
+            {
+                customers.push(customer.clone());
+            }
+        }
+        customers.sort();
+        self.customers = customers;
+        self.catalog_posts = posts
+            .into_iter()
+            .map(|post| CatalogPost {
+                id: post.id.0,
+                title: post.title,
+            })
+            .collect();
+        Ok(())
+    }
+
+    pub fn catalog_posts(&self) -> &[CatalogPost] {
+        &self.catalog_posts
+    }
+
+    /// Explicitly chooses one Post, including when multiple Posts have the same title.
+    pub fn link_post(&mut self, group: usize, post: &CustomerPostId) -> Result<(), String> {
+        let candidate = self
+            .catalog_posts
+            .iter()
+            .find(|candidate| candidate.id == post.0)
+            .ok_or("Unknown Customer Post")?;
+        let target = self.groups.get_mut(group).ok_or("Unknown group")?;
+        let name = target
+            .customer
+            .as_deref()
+            .filter(|name| normalize_customer(name) == normalize_customer(&candidate.title))
+            .unwrap_or(&candidate.title)
+            .to_owned();
+        self.selected_posts.insert(name.clone(), post.0.clone());
+        self.approved_posts.remove(&name);
+        self.created_customer_similarities.remove(&name);
+        self.chosen_customers.insert(name.clone());
+        target.customer = Some(name);
+        Ok(())
+    }
+    pub fn similar_customers(&self, name: &str) -> Vec<String> {
+        let name = normalize_customer(name);
         self.customers
             .iter()
-            .filter(|customer| normalized(customer) == name)
+            .filter(|customer| normalize_customer(customer) == name)
             .cloned()
             .collect()
     }
@@ -607,30 +732,209 @@ impl OrganizationSession {
             return Err("Unknown Customer".into());
         }
         self.groups.get_mut(group).ok_or("Unknown group")?.customer = Some(name.into());
+        self.chosen_customers.insert(name.into());
         Ok(())
     }
 
     pub fn create_customer(&mut self, group: usize, name: &str) -> Result<(), String> {
         let name = name.trim();
+        // One directory cannot represent two identities with the exact same name;
+        // the upload engine also resolves an existing exact title on first upload.
         if name.is_empty()
             || name == "."
             || name == ".."
             || name.contains(['/', '\\'])
-            || self.customers.iter().any(|c| c == name)
+            || self.catalog_posts.iter().any(|post| post.title == name)
+            || self.selected_posts.contains_key(name)
         {
             return Err("Invalid or existing Customer name".into());
         }
         let similar = self.similar_customers(name);
+        let approved: Vec<_> = self
+            .catalog_posts
+            .iter()
+            .filter(|post| normalize_customer(&post.title) == normalize_customer(name))
+            .map(|post| post.id.clone())
+            .collect();
         let group = self.groups.get_mut(group).ok_or("Unknown group")?;
-        self.customers.push(name.into());
+        if !self.customers.iter().any(|customer| customer == name) {
+            self.customers.push(name.into());
+        }
         self.created_customer_similarities
             .insert(name.into(), similar);
+        self.approved_posts.insert(name.into(), approved);
+        self.started_new_customers.remove(name);
+        self.chosen_customers.insert(name.into());
         group.customer = Some(name.into());
         Ok(())
     }
 
+    pub fn final_review(&self, ledger: &UploadLedger) -> Result<FinalReview<'_>, String> {
+        let mut blockers = Vec::new();
+        let mut deliveries = std::collections::HashMap::new();
+        let mut post_customers = std::collections::HashMap::new();
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let customer = group.customer.as_deref();
+            let staff = group
+                .staff_override
+                .as_deref()
+                .or(self.session_staff.as_deref());
+            let linked = customer
+                .map(|name| ledger.customer_post(name))
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .flatten();
+            let selected =
+                customer.and_then(|name| self.selected_posts.get(name).map(String::as_str));
+            let post_id = selected
+                .map(str::to_owned)
+                .or_else(|| linked.as_ref().map(|post| post.0.clone()));
+            groups.push(FinalGroup {
+                customer,
+                date: group.date,
+                staff,
+                photos: &group.photos,
+                post_id: post_id.clone(),
+            });
+            let Some(customer) = customer else {
+                blockers.push("Every group needs a Customer".into());
+                continue;
+            };
+            let Some(date) = group.date else {
+                blockers.push("Every group needs a Delivery Date".into());
+                continue;
+            };
+            if !valid_customer(customer) || !self.customers.iter().any(|known| known == customer) {
+                blockers.push("Invalid Customer".into());
+            }
+            if !self.chosen_customers.contains(customer) {
+                blockers.push("Choose or create the Customer explicitly".into());
+            }
+            if group.photos.iter().any(|photo| {
+                !photo.warnings.is_empty() && self.reviewed_dates.get(&photo.path) != Some(&date)
+            }) {
+                blockers
+                    .push("Review and confirm the Delivery Date for photos with warnings".into());
+            }
+            if let Some(previous) = deliveries.insert((customer, date), staff)
+                && previous != staff
+            {
+                blockers.push("Groups for one Delivery have conflicting Responsible Staff".into());
+            }
+            if let Some(id) = post_id.as_deref()
+                && let Some(previous) = post_customers.insert(id.to_owned(), customer)
+                && previous != customer
+            {
+                blockers.push("Customer Post is assigned to multiple Customers".into());
+            }
+            let candidates: Vec<_> = self
+                .catalog_posts
+                .iter()
+                .filter(|post| normalize_customer(&post.title) == normalize_customer(customer))
+                .collect();
+            if let Some(id) = selected {
+                if !candidates.iter().any(|post| post.id == id) {
+                    blockers.push("Selected Customer Post no longer exists".into());
+                } else if !ledger
+                    .post_available_for_customer(customer, &CustomerPostId(id.into()))
+                    .map_err(|e| e.to_string())?
+                {
+                    blockers.push("Customer Post is already linked to another Customer".into());
+                }
+            } else if let Some(post) = linked {
+                if !self
+                    .catalog_posts
+                    .iter()
+                    .any(|candidate| candidate.id == post.0)
+                {
+                    blockers.push("Linked Customer Post was not found in the Proof Forum".into());
+                }
+                if self.approved_posts.contains_key(customer)
+                    && !self.started_new_customers.contains(customer)
+                {
+                    blockers.push(
+                        "An already linked Customer cannot be created as a new Customer".into(),
+                    );
+                }
+                if !ledger
+                    .post_available_for_customer(customer, &post)
+                    .map_err(|e| e.to_string())?
+                {
+                    blockers.push("Customer Post is already linked to another Customer".into());
+                }
+            } else if !candidates.is_empty() {
+                match self.approved_posts.get(customer) {
+                    None => blockers
+                        .push("Choose an existing Post or explicitly create a new Customer".into()),
+                    Some(approved)
+                        if candidates
+                            .iter()
+                            .any(|post| post.title == customer || !approved.contains(&post.id)) =>
+                    {
+                        blockers.push("Customer Post candidates changed; review them again".into())
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Ok(FinalReview {
+            groups,
+            duplicates: &self.duplicates,
+            held: &self.held,
+            failures: &self.failures,
+            blockers,
+        })
+    }
+
+    /// Builds an owned final-review summary so UI rendering never opens SQLite.
+    pub fn final_review_summary(&self, ledger: &UploadLedger) -> Result<Vec<String>, String> {
+        let review = self.final_review(ledger)?;
+        let mut lines = review
+            .groups
+            .iter()
+            .map(|group| {
+                format!(
+                    "{} / {} / {} / {}",
+                    group.customer.unwrap_or("—"),
+                    group
+                        .date
+                        .map_or_else(|| "—".into(), |date| date.to_string()),
+                    group.staff.unwrap_or("—"),
+                    group.post_id.as_deref().unwrap_or("—")
+                )
+            })
+            .collect::<Vec<_>>();
+        lines.extend(review.blockers);
+        Ok(lines)
+    }
+
+    /// Revalidates the current forum before any confirmation effects.
+    pub fn confirm_with_forum(
+        &mut self,
+        settings: &Settings,
+        ledger: &mut UploadLedger,
+        forum: &dyn ProofForum,
+    ) -> Result<Confirmation, String> {
+        self.refresh_catalog(settings, forum)?;
+        let review = self.final_review(ledger)?;
+        if !review.blockers.is_empty() {
+            return Err(review.blockers.join("\n"));
+        }
+        self.started_new_customers
+            .extend(self.groups.iter().filter_map(|group| {
+                group
+                    .customer
+                    .as_ref()
+                    .filter(|customer| self.approved_posts.contains_key(*customer))
+                    .cloned()
+            }));
+        self.save_draft(settings, ledger)?;
+        self.confirm(settings, ledger)
+    }
+
     /// Confirm all assigned groups. Failures remain in the session for retry.
-    pub fn confirm(
+    fn confirm(
         &mut self,
         settings: &Settings,
         ledger: &mut UploadLedger,
@@ -655,6 +959,11 @@ impl OrganizationSession {
                 .as_deref()
                 .ok_or("Every group needs a Customer")?;
             let date = group.date.ok_or("Every group needs a Delivery Date")?;
+            if group.photos.iter().any(|photo| {
+                !photo.warnings.is_empty() && self.reviewed_dates.get(&photo.path) != Some(&date)
+            }) {
+                return Err("Review and confirm the Delivery Date for photos with warnings".into());
+            }
             if !valid_customer(customer) || !self.customers.iter().any(|known| known == customer) {
                 return Err("Invalid Customer".into());
             }
@@ -897,8 +1206,21 @@ impl OrganizationSession {
                 check_customer_case(&settings.proof_folder, customer)?;
                 ensure_directory(&customer_dir)?;
                 ensure_directory(&delivery)?;
+                if let Some(id) = self.selected_posts.get(customer) {
+                    let post = CustomerPostId(id.clone());
+                    if ledger.customer_post(customer)?.as_ref() != Some(&post) {
+                        ledger.resolve_identity(&settings.proof_folder, customer, &post, None)?;
+                    }
+                }
                 if let Some(post) = ledger.customer_post(customer)? {
                     ledger.remember_link(&settings.proof_folder, customer, &post)?;
+                }
+                if self.approved_posts.contains_key(customer) {
+                    for post in self.catalog_posts.iter().filter(|post| {
+                        normalize_customer(&post.title) == normalize_customer(customer)
+                    }) {
+                        ledger.approve_new_customer(customer, &post.title)?;
+                    }
                 }
                 if let Some(similar) = self.created_customer_similarities.get(customer) {
                     for existing in similar {

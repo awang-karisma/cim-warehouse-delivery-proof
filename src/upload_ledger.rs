@@ -80,6 +80,17 @@ impl UploadLedger {
         crate::customer_identity::resolve(&self.connection, root, customer, &post.0, historical)
     }
 
+    pub(crate) fn post_available_for_customer(
+        &self,
+        customer: &str,
+        post: &CustomerPostId,
+    ) -> io::Result<bool> {
+        self.connection.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM customer_links WHERE post_id = ?2 AND folder_name <> ?1 UNION ALL SELECT 1 FROM customer_posts WHERE post_id = ?2 AND customer <> ?1 AND NOT EXISTS (SELECT 1 FROM customer_links WHERE post_id = ?2 AND folder_name = ?1) UNION ALL SELECT 1 FROM customer_posts WHERE customer = ?1 AND post_id <> ?2)",
+            (customer, &post.0), |row| row.get(0),
+        ).map_err(io_error)
+    }
+
     pub(crate) fn approved_new_customer(
         &self,
         customer: &str,
