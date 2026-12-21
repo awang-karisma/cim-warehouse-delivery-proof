@@ -39,6 +39,40 @@ impl UploadLedger {
         let connection = database::open(path).map_err(io_error)?;
         Ok(Self { connection })
     }
+    pub(crate) fn reconcile_customers(
+        &self,
+        root: &Path,
+        customers: &[String],
+    ) -> io::Result<Vec<crate::customer_identity::IdentityWarning>> {
+        crate::customer_identity::reconcile(&self.connection, root, customers)
+    }
+
+    pub(crate) fn remember_link(
+        &self,
+        root: &Path,
+        customer: &str,
+        post: &CustomerPostId,
+    ) -> io::Result<()> {
+        crate::customer_identity::remember(&self.connection, root, customer, &post.0)
+    }
+
+    pub(crate) fn restore_marker(&self, root: &Path, customer: &str) -> io::Result<()> {
+        crate::customer_identity::restore(&self.connection, root, customer)
+    }
+
+    pub(crate) fn resolve_identity(
+        &self,
+        root: &Path,
+        customer: &str,
+        post: &CustomerPostId,
+        historical: Option<&str>,
+    ) -> io::Result<()> {
+        crate::customer_identity::resolve(&self.connection, root, customer, &post.0, historical)
+    }
+
+    pub(crate) fn acknowledge_missing(&self, customer: &str) -> io::Result<()> {
+        crate::customer_identity::acknowledge_missing(&self.connection, customer)
+    }
 
     pub fn customer_post(&self, customer: &str) -> io::Result<Option<CustomerPostId>> {
         self.connection
@@ -77,7 +111,9 @@ impl UploadLedger {
         self.connection
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM uploaded_photos
-                 WHERE customer = ?1 AND delivery_date = ?2 AND content_hash = ?3)",
+                 WHERE delivery_date = ?2 AND content_hash = ?3 AND (
+                   post_id = (SELECT post_id FROM customer_posts WHERE customer = ?1)
+                   OR (post_id IS NULL AND customer = ?1)))",
                 (customer, delivery_date.to_string(), content_hash),
                 |row| row.get(0),
             )
@@ -91,8 +127,9 @@ impl UploadLedger {
             let mut insert = transaction
                 .prepare(
                     "INSERT INTO uploaded_photos
-                     (customer, delivery_date, content_hash, message_id, attachment_id, local_path)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                     (customer, delivery_date, content_hash, message_id, attachment_id, local_path, post_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                             (SELECT post_id FROM customer_posts WHERE customer = ?1))",
                 )
                 .map_err(io_error)?;
             for p in photos {

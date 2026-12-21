@@ -178,3 +178,16 @@ intake-folder-overlap = Pilih Folder Foto Masuk yang terpisah dari Folder Bukti 
 intake-holding-overlap = Pilih Folder Penampungan Foto di luar Folder Foto Masuk: { $path }
 
 settings-edit = Ubah pengaturan
+
+error-customer-identity = Selesaikan peringatan identitas Pelanggan sebelum mengunggah.
+identity-missing-marker = { $customer }: penanda identitas Pelanggan hilang.
+identity-altered-marker = { $customer }: penanda identitas Pelanggan telah diubah.
+identity-duplicate-post = { $customer }: Post Pelanggan terhubung ke lebih dari satu folder.
+identity-unknown-post = { $customer }: penanda merujuk Post Pelanggan yang tidak dikenal.
+identity-ambiguous-history = { $customer }: identitas Pelanggan lama perlu diselesaikan oleh staf.
+identity-missing-folder = { $customer }: folder Pelanggan terhubung hilang atau diganti nama tanpa penandanya.
+identity-restore = Pulihkan penanda
+identity-unresolved-customer = { $customer }: pilih Post Pelanggan jika nama folder ini telah diubah.
+identity-link-post = Hubungkan ke { $title } ({ $id })
+identity-acknowledge-missing = Simpan riwayat unggahan tanpa folder
+identity-link-history = Tetapkan ke { $folder } / { $title } ({ $id })

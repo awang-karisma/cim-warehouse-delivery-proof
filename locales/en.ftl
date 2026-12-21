@@ -199,3 +199,16 @@ intake-folder-overlap = Choose a Photo Intake Folder separate from the Proof Fol
 intake-holding-overlap = Choose a Photo Holding Folder outside the Photo Intake Folder: { $path }
 
 settings-edit = Edit setup
+
+error-customer-identity = Resolve Customer identity warnings before uploading.
+identity-missing-marker = { $customer }: the Customer identity marker is missing.
+identity-altered-marker = { $customer }: the Customer identity marker was altered.
+identity-duplicate-post = { $customer }: the Customer Post is linked to more than one folder.
+identity-unknown-post = { $customer }: the marker names an unknown Customer Post.
+identity-ambiguous-history = { $customer }: historical Customer identity needs staff resolution.
+identity-missing-folder = { $customer }: the linked Customer folder is missing or renamed without its marker.
+identity-restore = Restore marker
+identity-unresolved-customer = { $customer }: select a Customer Post if this is a renamed folder.
+identity-link-post = Link to { $title } ({ $id })
+identity-acknowledge-missing = Keep historical uploads without a folder
+identity-link-history = Assign to { $folder } / { $title } ({ $id })

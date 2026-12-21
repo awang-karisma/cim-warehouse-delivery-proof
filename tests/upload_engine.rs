@@ -294,6 +294,205 @@ fn a_second_pass_and_a_restart_upload_nothing_new() {
 }
 
 #[test]
+fn renamed_linked_customer_keeps_uploaded_identity() {
+    let world = World::new();
+    world.put("Old/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    let marker: serde_json::Value =
+        serde_json::from_slice(&fs::read(world.proof_folder.path().join("Old/.metadata")).unwrap())
+            .unwrap();
+    assert_eq!(marker["version"], 1);
+    assert_eq!(marker["post_id"], world.post("Old").id.0);
+    assert_eq!(marker["folder_name"], "Old");
+    assert!(
+        marker["integrity"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    fs::rename(
+        world.proof_folder.path().join("Old"),
+        world.proof_folder.path().join("New"),
+    )
+    .unwrap();
+    let engine = world.engine();
+    assert_eq!(
+        engine.scan().unwrap().deliveries[0].uploaded_photos.len(),
+        1
+    );
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 1);
+}
+
+#[test]
+fn missing_customer_marker_warns_until_restored_without_reuploading() {
+    let world = World::new();
+    world.put("Customer/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    fs::remove_file(world.proof_folder.path().join("Customer/.metadata")).unwrap();
+
+    let engine = world.engine();
+    let warnings = engine.scan().unwrap().identity_warnings;
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].can_restore);
+    assert!(engine.upload_pass().is_err());
+    assert_eq!(world.engine().scan().unwrap().identity_warnings, warnings);
+    engine.restore_customer_marker("Customer").unwrap();
+    assert!(engine.scan().unwrap().identity_warnings.is_empty());
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 1);
+}
+
+#[test]
+fn altered_marker_stays_blocked_until_restored() {
+    let world = World::new();
+    world.put("Customer/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    let path = world.proof_folder.path().join("Customer/.metadata");
+    let mut marker: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    marker["folder_name"] = "Accidentally changed".into();
+    fs::write(path, serde_json::to_vec(&marker).unwrap()).unwrap();
+    let engine = world.engine();
+    assert!(engine.scan().unwrap().identity_warnings[0].can_restore);
+    assert!(engine.upload_pass().is_err());
+    engine.restore_customer_marker("Customer").unwrap();
+    assert!(engine.scan().unwrap().identity_warnings.is_empty());
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+}
+
+#[test]
+fn copied_marker_blocks_upload_until_duplicate_is_removed() {
+    let world = World::new();
+    world.put("First/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    world.put("Second/2026-12-17/photo.jpg", "red-8x6.jpg");
+    fs::copy(
+        world.proof_folder.path().join("First/.metadata"),
+        world.proof_folder.path().join("Second/.metadata"),
+    )
+    .unwrap();
+    let engine = world.engine();
+    assert_eq!(engine.scan().unwrap().identity_warnings.len(), 2);
+    assert!(engine.upload_pass().is_err());
+    fs::remove_file(world.proof_folder.path().join("Second/.metadata")).unwrap();
+    assert!(engine.scan().unwrap().identity_warnings.is_empty());
+}
+
+#[test]
+fn renamed_folder_without_marker_requires_explicit_relinking() {
+    let world = World::new();
+    world.put("Old/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    let post = world.post("Old").id;
+    fs::rename(
+        world.proof_folder.path().join("Old"),
+        world.proof_folder.path().join("New"),
+    )
+    .unwrap();
+    fs::remove_file(world.proof_folder.path().join("New/.metadata")).unwrap();
+    let engine = world.engine();
+    assert!(!engine.scan().unwrap().identity_warnings.is_empty());
+    assert!(engine.upload_pass().is_err());
+    engine.resolve_customer_identity("New", &post).unwrap();
+    let scan = engine.scan().unwrap();
+    assert!(scan.identity_warnings.is_empty());
+    assert_eq!(scan.deliveries[0].uploaded_photos.len(), 1);
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 1);
+}
+
+#[test]
+fn acknowledging_missing_folder_preserves_its_upload_history() {
+    let world = World::new();
+    world.put("Customer/2026-12-17/photo.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    let folder = world.proof_folder.path().join("Customer");
+    let moved = world.data_folder.path().join("Customer");
+    fs::rename(&folder, &moved).unwrap();
+    let engine = world.engine();
+    assert!(!engine.scan().unwrap().identity_warnings.is_empty());
+    engine.acknowledge_missing_customer("Customer").unwrap();
+    assert!(world.engine().scan().unwrap().identity_warnings.is_empty());
+    fs::rename(&moved, &folder).unwrap();
+    assert!(engine.scan().unwrap().identity_warnings.is_empty());
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 1);
+}
+
+#[test]
+fn legacy_upload_is_backfilled_without_a_second_discord_upload() {
+    use sha2::{Digest, Sha256};
+    use warehouse_delivery_proof::database::{MIGRATIONS, checksum};
+
+    let world = World::new();
+    let path = world.put("Customer/2026-12-17/photo.jpg", "red-8x6.jpg");
+    let post = world
+        .forum
+        .create_customer_post("Customer", "Customer")
+        .unwrap();
+    let db = rusqlite::Connection::open(world.ledger_path()).unwrap();
+    db.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))) STRICT;").unwrap();
+    db.execute_batch(MIGRATIONS[0].sql).unwrap();
+    db.execute(
+        "INSERT INTO schema_migrations(version, name, checksum) VALUES (1, ?1, ?2)",
+        (MIGRATIONS[0].name, checksum(MIGRATIONS[0].sql)),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO customer_posts(customer, post_id) VALUES (?1, ?2)",
+        ("Customer", &post.id.0),
+    )
+    .unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+    db.execute("INSERT INTO uploaded_photos(customer, delivery_date, content_hash, message_id, attachment_id, local_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ("Customer", "2026-12-17", hash, "message", "attachment", path.to_string_lossy().as_ref())).unwrap();
+    drop(db);
+
+    let engine = world.engine();
+    let scan = engine.scan().unwrap();
+    assert!(scan.identity_warnings.is_empty());
+    assert_eq!(scan.deliveries[0].uploaded_photos, vec![path]);
+    assert!(
+        world
+            .proof_folder
+            .path()
+            .join("Customer/.metadata")
+            .is_file()
+    );
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 0);
+}
+
+#[test]
+fn renamed_legacy_history_without_post_metadata_requires_staff_assignment() {
+    use sha2::{Digest, Sha256};
+    use warehouse_delivery_proof::database::{MIGRATIONS, checksum};
+
+    let world = World::new();
+    let path = world.put("New/2026-12-17/photo.jpg", "red-8x6.jpg");
+    let post = world.forum.create_customer_post("Old", "Old").unwrap();
+    let db = rusqlite::Connection::open(world.ledger_path()).unwrap();
+    db.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))) STRICT;").unwrap();
+    db.execute_batch(MIGRATIONS[0].sql).unwrap();
+    db.execute(
+        "INSERT INTO schema_migrations(version, name, checksum) VALUES (1, ?1, ?2)",
+        (MIGRATIONS[0].name, checksum(MIGRATIONS[0].sql)),
+    )
+    .unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+    db.execute("INSERT INTO uploaded_photos(customer, delivery_date, content_hash, message_id, attachment_id, local_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", ("Old", "2026-12-17", hash, "message", "attachment", path.to_string_lossy().as_ref())).unwrap();
+    drop(db);
+    let engine = world.engine();
+    assert_eq!(engine.scan().unwrap().identity_warnings.len(), 2);
+    assert!(engine.upload_pass().is_err());
+    engine
+        .resolve_historical_identity("Old", "New", &post.id)
+        .unwrap();
+    let scan = engine.scan().unwrap();
+    assert!(scan.identity_warnings.is_empty());
+    assert_eq!(scan.deliveries[0].uploaded_photos, vec![path]);
+    assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 0);
+}
+
+#[test]
 fn late_photos_go_up_as_a_new_message_with_the_same_label() {
     let world = World::new();
     world.put("Puskesmas Ubung/2026-12-17/IMG_0001.jpg", "red-8x6.jpg");
@@ -469,7 +668,14 @@ fn the_ledger_stays_out_of_the_proof_folder() {
             }
         }
     }
-    assert_eq!(files, std::slice::from_ref(&photo));
+    files.sort();
+    assert_eq!(
+        files,
+        vec![
+            world.proof_folder.path().join("Puskesmas Ubung/.metadata"),
+            photo.clone()
+        ]
+    );
     assert_eq!(
         fs::read(&photo).unwrap(),
         fs::read(fixture_path("red-8x6.jpg")).unwrap()
@@ -634,7 +840,10 @@ fn a_heic_photo_is_uploaded_as_a_jpeg_and_the_original_stays_untouched() {
     );
     assert_eq!(
         world.proof_folder_files(),
-        ["Puskesmas Ubung/2026-12-17/IMG_0001.heic"],
+        [
+            "Puskesmas Ubung/.metadata",
+            "Puskesmas Ubung/2026-12-17/IMG_0001.heic"
+        ],
         "no converted file lands in the Proof Folder"
     );
 }

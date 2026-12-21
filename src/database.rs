@@ -34,11 +34,18 @@ pub struct Migration {
 }
 
 /// Every migration, in order. Versions start at 1 and have no gaps.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_upload_ledger.sql",
-    sql: include_str!("../migrations/0001_upload_ledger.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_upload_ledger.sql",
+        sql: include_str!("../migrations/0001_upload_ledger.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_customer_identity.sql",
+        sql: include_str!("../migrations/0002_customer_identity.sql"),
+    },
+];
 
 /// `migrations/released.txt`: `<file name> <checksum>` per released migration.
 pub const RELEASED: &str = include_str!("../migrations/released.txt");

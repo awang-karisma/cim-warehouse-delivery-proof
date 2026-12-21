@@ -196,7 +196,10 @@ mod tests {
         ProofFolderScan {
             deliveries,
             unplaced_photos: Vec::new(),
+            customer_names: Vec::new(),
             customer_name_warnings: Vec::new(),
+            identity_warnings: Vec::new(),
+            identity_candidates: Vec::new(),
             customer_name_warning_error: None,
         }
     }

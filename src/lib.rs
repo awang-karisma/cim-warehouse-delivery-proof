@@ -4,6 +4,7 @@
 pub mod activity_log;
 pub mod clock;
 pub mod credentials;
+mod customer_identity;
 pub mod database;
 pub mod heic;
 pub mod indonesian_date;

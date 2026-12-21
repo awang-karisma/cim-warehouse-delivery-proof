@@ -12,6 +12,7 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use crate::clock::Clock;
+pub use crate::customer_identity::{IdentityProblem, IdentityWarning};
 use crate::indonesian_date;
 use crate::notice::{Notice, keys};
 use crate::photo_preparation::{self, PrepareError};
@@ -142,8 +143,11 @@ impl UploadPassReport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofFolderScan {
     pub deliveries: Vec<DeliveryScan>,
+    pub customer_names: Vec<String>,
     pub unplaced_photos: Vec<UnplacedPhoto>,
     pub customer_name_warnings: Vec<CustomerNameWarning>,
+    pub identity_warnings: Vec<IdentityWarning>,
+    pub identity_candidates: Vec<CustomerPost>,
     pub customer_name_warning_error: Option<EngineError>,
 }
 
@@ -202,6 +206,9 @@ impl UploadEngine {
         let mut deliveries = Vec::new();
         let folder_scan = self.scan_folders()?;
         let customer_names = folder_scan.customers.clone();
+        let identity_warnings = ledger
+            .reconcile_customers(&self.proof_folder, &customer_names)
+            .map_err(|e| self.ledger_error(&e))?;
         for folder in folder_scan.deliveries {
             let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
             for photo in hash_photos(&folder)? {
@@ -227,12 +234,15 @@ impl UploadEngine {
                 customer_post_url,
             });
         }
-        let (customer_name_warnings, customer_name_warning_error) =
+        let (customer_name_warnings, identity_candidates, customer_name_warning_error) =
             self.customer_name_warnings(&customer_names);
         Ok(ProofFolderScan {
             deliveries,
+            customer_names,
             unplaced_photos: folder_scan.unplaced_photos,
             customer_name_warnings,
+            identity_warnings,
+            identity_candidates,
             customer_name_warning_error,
         })
     }
@@ -270,13 +280,20 @@ impl UploadEngine {
         let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
         log::info!("upload pass started");
         let mut ledger = self.open_ledger()?;
+        let folder_scan = self.scan_folders()?;
+        let warnings = ledger
+            .reconcile_customers(&self.proof_folder, &folder_scan.customers)
+            .map_err(|e| self.ledger_error(&e))?;
+        if !warnings.is_empty() {
+            return Err(Notice::new("error-customer-identity").into());
+        }
         let mut posts: Option<Vec<CustomerPost>> = None;
         let mut report = UploadPassReport {
             uploaded_photos: 0,
             deliveries: 0,
             photo_errors: Vec::new(),
         };
-        for folder in self.delivery_folders()? {
+        for folder in folder_scan.deliveries {
             *current = Some(DeliveryKey {
                 customer: folder.customer.clone(),
                 delivery_date: folder.delivery_date,
@@ -406,11 +423,112 @@ impl UploadEngine {
         ledger
             .record_customer_post(customer, &post.id)
             .map_err(|e| self.ledger_error(&e))?;
+        ledger
+            .remember_link(&self.proof_folder, customer, &post.id)
+            .map_err(|e| self.ledger_error(&e))?;
         Ok(post.id)
     }
 
-    fn delivery_folders(&self) -> Result<Vec<DeliveryFolder>, EngineError> {
-        Ok(self.scan_folders()?.deliveries)
+    /// Restores the marker of a known Customer from local identity state.
+    pub fn restore_customer_marker(&self, customer: &str) -> Result<(), EngineError> {
+        let ledger = self.open_ledger()?;
+        let folders = self.scan_folders()?;
+        let warnings = ledger
+            .reconcile_customers(&self.proof_folder, &folders.customers)
+            .map_err(|e| self.ledger_error(&e))?;
+        if !warnings
+            .iter()
+            .any(|warning| warning.customer == customer && warning.can_restore)
+        {
+            return Err(Notice::new("error-customer-identity").into());
+        }
+        ledger
+            .restore_marker(&self.proof_folder, customer)
+            .map_err(|e| self.ledger_error(&e))
+    }
+
+    /// Explicitly associates a folder with a selected existing Customer Post.
+    pub fn resolve_customer_identity(
+        &self,
+        customer: &str,
+        post: &CustomerPostId,
+    ) -> Result<(), EngineError> {
+        self.resolve_identity(customer, post, None)
+    }
+
+    /// Assigns missing historical uploads to a selected folder and Customer Post.
+    pub fn resolve_historical_identity(
+        &self,
+        historical: &str,
+        customer: &str,
+        post: &CustomerPostId,
+    ) -> Result<(), EngineError> {
+        self.resolve_identity(customer, post, Some(historical))
+    }
+
+    fn resolve_identity(
+        &self,
+        customer: &str,
+        post: &CustomerPostId,
+        historical: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let folders = self.scan_folders()?;
+        let ledger = self.open_ledger()?;
+        let warnings = ledger
+            .reconcile_customers(&self.proof_folder, &folders.customers)
+            .map_err(|e| self.ledger_error(&e))?;
+        let target_warning = warnings.iter().any(|warning| {
+            warning.customer == customer
+                && matches!(
+                    warning.problem,
+                    IdentityProblem::AmbiguousHistory
+                        | IdentityProblem::UnresolvedCustomer
+                        | IdentityProblem::UnknownPost
+                )
+        });
+        let target_linked = historical.is_some()
+            && !warnings.iter().any(|w| w.customer == customer)
+            && ledger
+                .customer_post(customer)
+                .map_err(|e| self.ledger_error(&e))?
+                .as_ref()
+                == Some(post);
+        let historical_missing = historical.is_none_or(|name| {
+            warnings.iter().any(|warning| {
+                warning.customer == name && warning.problem == IdentityProblem::MissingFolder
+            })
+        });
+        if !folders.customers.iter().any(|name| name == customer)
+            || !(target_warning || target_linked)
+            || !historical_missing
+            || !self
+                .forum
+                .list_customer_posts()?
+                .iter()
+                .any(|candidate| &candidate.id == post)
+        {
+            return Err(Notice::new("error-customer-identity").into());
+        }
+        ledger
+            .resolve_identity(&self.proof_folder, customer, post, historical)
+            .map_err(|e| self.ledger_error(&e))
+    }
+
+    /// Acknowledges a missing historical folder without deleting its upload records.
+    pub fn acknowledge_missing_customer(&self, customer: &str) -> Result<(), EngineError> {
+        let folders = self.scan_folders()?;
+        let ledger = self.open_ledger()?;
+        let warnings = ledger
+            .reconcile_customers(&self.proof_folder, &folders.customers)
+            .map_err(|e| self.ledger_error(&e))?;
+        if !warnings.iter().any(|warning| {
+            warning.customer == customer && warning.problem == IdentityProblem::MissingFolder
+        }) {
+            return Err(Notice::new("error-customer-identity").into());
+        }
+        ledger
+            .acknowledge_missing(customer)
+            .map_err(|e| self.ledger_error(&e))
     }
 
     fn scan_folders(&self) -> Result<proof_folder::FolderScan, EngineError> {
@@ -422,11 +540,15 @@ impl UploadEngine {
     fn customer_name_warnings(
         &self,
         customers: &[String],
-    ) -> (Vec<CustomerNameWarning>, Option<EngineError>) {
+    ) -> (
+        Vec<CustomerNameWarning>,
+        Vec<CustomerPost>,
+        Option<EngineError>,
+    ) {
         let customers: Vec<_> = customers.iter().map(String::as_str).collect();
         let posts = match self.forum.list_customer_posts() {
             Ok(posts) => posts,
-            Err(error) => return (Vec::new(), Some(error.into())),
+            Err(error) => return (Vec::new(), Vec::new(), Some(error.into())),
         };
         let mut warnings = Vec::new();
         for customer in customers {
@@ -445,7 +567,7 @@ impl UploadEngine {
             (&a.customer, &a.existing_title).cmp(&(&b.customer, &b.existing_title))
         });
         warnings.dedup();
-        (warnings, None)
+        (warnings, posts, None)
     }
 
     fn open_ledger(&self) -> Result<UploadLedger, EngineError> {
