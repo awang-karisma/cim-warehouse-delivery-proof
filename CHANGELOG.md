@@ -1,3 +1,22 @@
+## [0.1.0-dev.4](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.3...v0.1.0-dev.4) (2026-12-22)
+
+### Features
+
+* add safe photo intake scanning ([3f3e7d2](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/3f3e7d221eed2f022036760b676d2d7e6914903b))
+* preserve Customer identity across folder renames ([4def29d](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/4def29d874400ee5bcac5c7e1feb9d57596b62db))
+* quarantine duplicate and unresolved intake photos ([7dd76a8](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/7dd76a833aed47b2d23a1346b22e9490ed3102ba))
+* review and confirm photo organization sessions ([c70aa68](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/c70aa68ac94d58a3bce9893c3666275b2bb6a48c))
+* review selected held photos ([0e522f7](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/0e522f775315dd96c88006f856c0c7198590cee0))
+
+### Bug Fixes
+
+* carry organizer customer decisions into uploads ([762113b](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/762113bdd2a80853fdb39a44c1b49d74b70eeaa4))
+* handle unconfigured attention and pending alerts ([f86c629](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/f86c629f9e1112bc650ff64ff7b9392b7b013af5))
+* harden intake boundaries and review paths ([b122022](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/b122022ea7adff81d89ad3a1e1032e0a5a97824e))
+* keep organizer forum work off the UI thread ([8d2f755](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/8d2f755eae77ea13730450241c0eb9bf38ce90ef))
+* prioritize complete filename timestamps ([1589d80](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/1589d80f404c9a4a36df244f64949dcf2826db96))
+* recover photo organization safely after interruption ([5d756d6](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/5d756d6b167bd0a95c0cfcf8b6a076f9a3872e70))
+
 ## [0.1.0-dev.3](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.2...v0.1.0-dev.3) (2026-12-18)
 
 ### Features
