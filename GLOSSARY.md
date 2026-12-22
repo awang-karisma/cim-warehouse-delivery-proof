@@ -1,12 +1,20 @@
 # Delivery Proof Archive
 
-Delivery staff take photos as proof that a delivery happened. This context covers organizing those photos per customer and per delivery date, and keeping them backed up on the company's Discord server.
+The warehouse keeps photo evidence of outbound deliveries and inbound supplier receipts in separate archives on the company's Discord server.
 
 ## Language
 
 **Customer**:
 An organization that receives deliveries, identified by its name (e.g. "Puskesmas Ubung").
 _Avoid_: Client, recipient
+
+**Supplier**:
+An organization that supplies goods received at the warehouse. If an organization is also a **Customer**, its supplier receipts and customer deliveries belong to separate archives.
+_Avoid_: Courier
+
+**Supplier Receipt**:
+An inbound receipt of goods from a **Supplier** at the warehouse, documented with photos taken during unboxing.
+_Avoid_: Delivery, invoice
 
 **Delivery Staff**:
 A company employee who makes deliveries and takes the photos that prove them.
@@ -37,10 +45,26 @@ _Avoid_: Trip, visit, shipment, batch
 **Proof Folder**:
 The root folder on a computer, chosen during first setup, where Delivery Staff put Proof Photos to be uploaded.
 _Avoid_: Root, inbox, sync folder
+**Photo Intake Folder**:
+A configurable folder where Delivery Staff copy a flat dump of Proof Photos from one or more phones before the photos are organized into Delivery Folders.
+_Avoid_: Phone import folder, inbox
+**Photo Review Group**:
+A temporary set of Proof Photos grouped by candidate Delivery Date and capture-time proximity before a Customer is assigned.
+_Avoid_: Date folder, batch
+
+**Organization Session**:
+One staff member's act of reviewing and assigning Customers to one or more Photo Review Groups from a Photo Intake Folder.
+_Avoid_: Import session, upload session
+**Photo Holding Folder**:
+A configurable folder outside the active Photo Intake Folder where unresolved Proof Photos are kept for a later review, together with the reason they were held.
+_Avoid_: Recycle bin, unsorted folder
 
 **Delivery Folder**:
 A folder at `<Proof Folder>/<Customer name>/<YYYY-MM-DD>/` holding the Proof Photos of one Delivery.
 _Avoid_: Date folder
+
+**Supplier Folder**:
+The separate local folder where staff keep unboxing photos, organized by **Supplier** and the date the warehouse received the goods.
 
 **Pending Photo**:
 A Proof Photo in a Delivery Folder that has not yet been uploaded to its Customer Post.
@@ -59,3 +83,6 @@ _Avoid_: Forum (on its own), archive channel
 **Customer Post**:
 The post in the Proof Forum for one Customer, titled exactly with the Customer's name, holding that Customer's Proof Photos as messages labelled with their Delivery Date in Indonesian format (e.g. "17 Desember 2026").
 _Avoid_: Thread, forum (for a single Customer), customer channel
+
+**Supplier Proof Forum**:
+The Discord forum channel that holds evidence of **Supplier Receipts**, separate from the **Proof Forum** on the same company server.
