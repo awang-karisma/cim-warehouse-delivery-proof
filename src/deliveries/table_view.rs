@@ -10,6 +10,7 @@ use gpui_kit::component::empty::{Empty, EmptyContent, EmptyDescription, EmptyHea
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
 };
@@ -80,6 +81,7 @@ const TABLE_CONTEXT: &str = "DeliveriesTable";
 
 /// Binds Ctrl+F (search), F5 (scan again) and Enter (open the selected row).
 pub fn bind_keys(cx: &mut App) {
+    super::detail_view::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("ctrl-f", FocusSearch, Some(VIEW_CONTEXT)),
         KeyBinding::new("f5", ScanAgain, Some(VIEW_CONTEXT)),
@@ -799,9 +801,9 @@ impl DeliveriesView {
         let make_engine = self.make_engine.clone();
         let detail = cx.new(|cx| {
             let view = if self.supplier {
-                DeliveryDetailView::new_supplier(row)
+                DeliveryDetailView::new_supplier(row, cx)
             } else {
-                DeliveryDetailView::new(row)
+                DeliveryDetailView::new(row, cx)
             };
             view.with_free_space(free_space)
                 .with_gallery(make_engine, cx)
@@ -818,9 +820,27 @@ impl DeliveriesView {
             },
         );
         self._subscriptions.push(subscription);
+        // Esc goes back only while the page has the focus.
+        let focus = detail.read(cx).focus_handle();
+        window.focus(&focus, cx);
         self.opened = Some(key);
         self.detail = Some(detail);
         cx.notify();
+    }
+
+    /// Whether a Delivery's detail page replaces the table.
+    pub fn detail_open(&self) -> bool {
+        self.detail.is_some()
+    }
+
+    /// Puts the focus on the table (or the open detail page), so Ctrl+F, F5,
+    /// the arrow keys and Esc work as soon as the page shows.
+    pub fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        let focus = match &self.detail {
+            Some(detail) => detail.read(cx).focus_handle(),
+            None => self.table.read(cx).focus_handle(cx),
+        };
+        window.focus(&focus, cx);
     }
 
     /// Applies what staff did to a row: opens the detail when the rule says so.
@@ -1272,7 +1292,13 @@ impl Render for DeliveriesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.retranslate(window, cx);
         if let Some(detail) = &self.detail {
-            return v_flex().gap_3().p_4().child(detail.clone());
+            // A page of its own, as tall as the content, scrolling by itself.
+            return div()
+                .size_full()
+                .p_4()
+                .overflow_y_scrollbar()
+                .child(detail.clone())
+                .into_any_element();
         }
         let body = match self.empty_kind(cx) {
             Some(kind) => self.empty_view(kind, cx),
@@ -1285,7 +1311,7 @@ impl Render for DeliveriesView {
                 .child(DataTable::new(&self.table).stripe(true).small())
                 .into_any_element(),
         };
-        v_flex()
+        let view = v_flex()
             .key_context(VIEW_CONTEXT)
             .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
                 let handle = view.customer_filter.focus_handle(cx);
@@ -1293,18 +1319,15 @@ impl Render for DeliveriesView {
             }))
             .on_action(cx.listener(|view, _: &ScanAgain, _, cx| view.scan(cx)))
             .size_full()
+            // Notices below the table are reached by scrolling the page.
+            .overflow_y_scrollbar()
             .gap_3()
             .p_4()
             .child(self.toolbar(cx))
-            // 320 px where the page has no height of its own, all the room left where it does.
-            .child(
-                div()
-                    .flex_1()
-                    .flex_basis(px(320.))
-                    .min_h(px(240.))
-                    .child(body),
-            )
+            // The archive page has a definite height: the table takes what is left.
+            .child(div().flex_1().min_h(px(280.)).child(body))
             .children(self.status_line(cx))
-            .child(self.scan_issues(cx))
+            .child(self.scan_issues(cx));
+        view.into_any_element()
     }
 }

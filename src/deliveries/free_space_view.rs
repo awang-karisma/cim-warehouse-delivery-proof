@@ -1,10 +1,11 @@
-//! The "Discord copies and disk space" section of the Delivery detail view
-//! (and the Supplier Receipt detail view, through the supplier engine): a
-//! Verify button and a Free space button that first states how many photos
-//! and how much space it would free, and asks to confirm. The engine does the
+//! The Verify and "Kosongkan ruang…" toolbar of the Delivery detail page (and
+//! the Supplier Receipt detail page, through the supplier engine). Free space
+//! first asks the engine what it would delete, then confirms in an
+//! `AlertDialog` stating the photo count and size. The engine does the
 //! checking and deleting; this section only shows its results.
 
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::button::{Button, ButtonVariant};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::*;
@@ -23,7 +24,7 @@ pub struct FreeSpaceFinished;
 enum State {
     Idle,
     Previewing,
-    Confirming(FreeSpacePreview),
+    Confirming,
     Verifying,
     Freeing,
 }
@@ -65,7 +66,7 @@ impl FreeSpaceView {
     }
 
     fn busy(&self) -> bool {
-        !matches!(self.state, State::Idle | State::Confirming(_))
+        !matches!(self.state, State::Idle | State::Confirming)
     }
 
     fn verify(&mut self, cx: &mut Context<Self>) {
@@ -96,7 +97,7 @@ impl FreeSpaceView {
     }
 
     /// Asks the engine what freeing would delete, then asks staff to confirm.
-    fn preview(&mut self, cx: &mut Context<Self>) {
+    fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
@@ -104,16 +105,16 @@ impl FreeSpaceView {
         self.outcome = None;
         cx.notify();
         let (make_engine, key) = (self.make_engine.clone(), self.key.clone());
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(
                     async move { make_engine().and_then(|engine| engine.free_space_preview(&key)) },
                 )
                 .await;
-            this.update(cx, |view, cx| {
+            this.update_in(cx, |view, window, cx| {
                 match result {
-                    Ok(preview) if preview.photos > 0 => view.state = State::Confirming(preview),
+                    Ok(preview) if preview.photos > 0 => view.confirm(preview, window, cx),
                     Ok(_) => {
                         view.state = State::Idle;
                         view.outcome = Some(Outcome::Nothing);
@@ -130,8 +131,40 @@ impl FreeSpaceView {
         .detach();
     }
 
+    /// Asks staff to confirm, stating how many photos and how much space.
+    fn confirm(&mut self, preview: FreeSpacePreview, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Confirming;
+        let language = crate::shell::language(cx);
+        let count = Message::new("free-space-dialog-title")
+            .arg("photos", preview.photos)
+            .arg("size", size_text(cx, preview.bytes, language));
+        let title = cx.message(&count);
+        let description = cx.t("free-space-dialog-description");
+        let ok =
+            cx.message(&Message::new("free-space-confirm-button").arg("photos", preview.photos));
+        let cancel = cx.t("free-space-cancel");
+        let (on_ok, on_close) = (cx.entity(), cx.entity());
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (on_ok, on_close) = (on_ok.clone(), on_close.clone());
+            dialog
+                .confirm()
+                .title(title.clone())
+                .description(description.clone())
+                .ok_text(ok.clone())
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(cancel.clone())
+                .on_ok(move |_, _, cx| {
+                    on_ok.update(cx, |view, cx| view.free_space(cx));
+                    true
+                })
+                // Cancel, Esc and the close after OK all end here; only a
+                // dialog still waiting for an answer goes back to idle.
+                .on_close(move |_, _, cx| on_close.update(cx, |view, cx| view.cancel(cx)))
+        });
+    }
+
     fn free_space(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.state, State::Confirming(_)) {
+        if !matches!(self.state, State::Confirming) {
             return;
         }
         self.state = State::Freeing;
@@ -157,7 +190,7 @@ impl FreeSpaceView {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.state, State::Confirming(_)) {
+        if matches!(self.state, State::Confirming) {
             self.state = State::Idle;
             cx.notify();
         }
@@ -246,12 +279,7 @@ fn size_amount(bytes: u64, language: Language) -> (&'static str, String) {
 
 impl Render for FreeSpaceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let language = crate::shell::language(cx);
-        let mut section = v_flex().gap_2().child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(cx.t("free-space-heading")),
-        );
+        let mut section = v_flex().gap_2();
         match &self.state {
             State::Verifying => {
                 section = section.child(Label::new(cx.t("free-space-verify-running")));
@@ -259,41 +287,7 @@ impl Render for FreeSpaceView {
             State::Freeing => {
                 section = section.child(Label::new(cx.t("free-space-running")));
             }
-            State::Confirming(preview) => {
-                let preview = *preview;
-                section = section
-                    .child(Label::new(
-                        cx.message(
-                            &Message::new("free-space-confirm")
-                                .arg("photos", preview.photos)
-                                .arg("size", size_text(cx, preview.bytes, language)),
-                        ),
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("free-space-confirm")
-                                    .danger()
-                                    .small()
-                                    .label(
-                                        cx.message(
-                                            &Message::new("free-space-confirm-button")
-                                                .arg("photos", preview.photos),
-                                        ),
-                                    )
-                                    .on_click(cx.listener(|view, _, _, cx| view.free_space(cx))),
-                            )
-                            .child(
-                                Button::new("free-space-cancel")
-                                    .ghost()
-                                    .small()
-                                    .label(cx.t("free-space-cancel"))
-                                    .on_click(cx.listener(|view, _, _, cx| view.cancel(cx))),
-                            ),
-                    );
-            }
-            State::Idle | State::Previewing if !self.gone => {
+            State::Idle | State::Previewing | State::Confirming if !self.gone => {
                 let previewing = matches!(self.state, State::Previewing);
                 section = section.child(
                     h_flex()
@@ -301,6 +295,7 @@ impl Render for FreeSpaceView {
                         .child(
                             Button::new("free-space-verify")
                                 .small()
+                                .outline()
                                 .label(cx.t("free-space-verify-button"))
                                 .disabled(previewing)
                                 .on_click(cx.listener(|view, _, _, cx| view.verify(cx))),
@@ -308,13 +303,16 @@ impl Render for FreeSpaceView {
                         .child(
                             Button::new("free-space-open")
                                 .small()
+                                .outline()
                                 .label(cx.t("free-space-button"))
                                 .loading(previewing)
-                                .on_click(cx.listener(|view, _, _, cx| view.preview(cx))),
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.preview(window, cx)),
+                                ),
                         ),
                 );
             }
-            State::Idle | State::Previewing => {}
+            State::Idle | State::Previewing | State::Confirming => {}
         }
         let danger = cx.theme().danger;
         for (line, warn) in self.outcome_lines(cx) {

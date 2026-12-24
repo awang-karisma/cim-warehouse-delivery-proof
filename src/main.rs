@@ -11,6 +11,7 @@
 // its output is captured (as CI does), but not into an interactive console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod archive_layout;
 mod build_info;
 mod deliveries;
 mod heic_only;

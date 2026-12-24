@@ -125,7 +125,6 @@ delivery-details-saving = Menyimpan dan memperbarui Discord…
 delivery-details-saved = Tersimpan.
 
 ## Verifikasi dan kosongkan ruang (bagian dari detail pengiriman)
-free-space-heading = Salinan di Discord dan ruang disk
 free-space-verify-button = Periksa salinan di Discord
 free-space-verify-running = Memeriksa salinan di Discord…
 free-space-verify-result = { $verified } foto aman di Discord. { $missing ->
@@ -134,7 +133,8 @@ free-space-verify-result = { $verified } foto aman di Discord. { $missing ->
 }
 free-space-button = Kosongkan ruang…
 free-space-nothing = Belum ada foto di sini yang diunggah, jadi tidak ada yang bisa dikosongkan.
-free-space-confirm = Hapus { $photos } foto ({ $size }) dari komputer ini? Setiap foto diperiksa dulu di Discord; foto yang salinannya hilang di Discord tidak dihapus. Tidak ada yang dihapus di Discord.
+free-space-dialog-title = Hapus { $photos } foto ({ $size }) dari komputer ini?
+free-space-dialog-description = Setiap foto diperiksa dulu di Discord; foto yang salinannya hilang di Discord tidak dihapus. Tidak ada yang dihapus di Discord.
 free-space-confirm-button = Hapus { $photos } foto
 free-space-cancel = Batal
 free-space-running = Memeriksa Discord, lalu menghapus…

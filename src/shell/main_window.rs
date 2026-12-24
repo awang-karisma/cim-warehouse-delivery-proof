@@ -44,6 +44,8 @@ pub(crate) struct MainWindow {
     page_scroll: [ScrollHandle; Page::ALL.len()],
     /// Keeps keyboard focus inside the window so Ctrl+1–4 reach it.
     focus: FocusHandle,
+    /// The page just changed: put the focus where its keys work.
+    focus_page: bool,
     upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
     supplier: Entity<SupplierView>,
@@ -81,6 +83,7 @@ impl MainWindow {
             page: Page::START,
             page_scroll: Page::ALL.map(|_| ScrollHandle::new()),
             focus,
+            focus_page: false,
             upload_now,
             deliveries,
             supplier,
@@ -91,6 +94,9 @@ impl MainWindow {
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
             self.page = page;
+            // The archive pages take the focus when they show, so Ctrl+F and
+            // F5 work at once (done in render, which has the window).
+            self.focus_page = true;
             cx.notify();
         }
     }
@@ -222,10 +228,11 @@ impl MainWindow {
     }
 
     fn deliveries_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
-            .child(self.upload_section(cx))
-            .child(self.deliveries_section(cx))
+        crate::archive_layout::archive_page(
+            Some(self.upload_section(cx).into_any_element()),
+            &self.deliveries,
+            cx,
+        )
     }
 
     fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -234,12 +241,6 @@ impl MainWindow {
             .child(self.start_on_boot_section(cx))
             .child(self.language_section(cx))
             .child(self.about_section(cx))
-    }
-
-    fn deliveries_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        GroupBox::new()
-            .title(Label::new(cx.t("deliveries-heading")))
-            .child(self.deliveries.clone())
     }
 
     fn upload_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -333,7 +334,20 @@ fn toggle_start_on_boot() -> Result<(), String> {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_page) {
+            match self.page {
+                Page::Deliveries => {
+                    let deliveries = self.deliveries.clone();
+                    deliveries.update(cx, |view, cx| view.focus_page(window, cx));
+                }
+                Page::SupplierReceipts => {
+                    let supplier = self.supplier.clone();
+                    supplier.update(cx, |view, cx| view.focus_page(window, cx));
+                }
+                _ => {}
+            }
+        }
         let page = match self.page {
             Page::Attention => self.attention_page(cx).into_any_element(),
             Page::PhotoIntake => self.photo_organizer.clone().into_any_element(),
@@ -342,11 +356,30 @@ impl Render for MainWindow {
             Page::Settings => self.settings_page(cx).into_any_element(),
         };
         let scroll = &self.page_scroll[self.page.index()];
-        // The viewport scrolls its direct child; give the existing filter row room.
-        let min_width = if matches!(self.page, Page::Deliveries | Page::SupplierReceipts) {
-            px(480.)
+        let body = if matches!(self.page, Page::Deliveries | Page::SupplierReceipts) {
+            // The archive pages have a definite height and lay themselves out:
+            // the table fills it, and the detail scrolls by itself.
+            div()
+                .id(self.page.key())
+                .w_full()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(page)
+                .into_any_element()
         } else {
-            px(0.)
+            div()
+                .id(self.page.key())
+                .w_full()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_x_scroll()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(v_flex().w_full().gap_4().p_6().child(page))
+                .scrollbar(scroll, ScrollbarAxis::Both)
+                .into_any_element()
         };
         let content = v_flex()
             .id("content")
@@ -354,19 +387,7 @@ impl Render for MainWindow {
             .min_w_0()
             .h_full()
             .children(self.banners(cx))
-            .child(
-                div()
-                    .id(self.page.key())
-                    .w_full()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_x_scroll()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .child(v_flex().w_full().min_w(min_width).gap_4().p_6().child(page))
-                    .scrollbar(scroll, ScrollbarAxis::Both),
-            );
+            .child(body);
         v_flex()
             .id("main-window")
             .key_context(page::KEY_CONTEXT)

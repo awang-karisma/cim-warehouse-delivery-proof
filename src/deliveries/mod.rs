@@ -140,6 +140,18 @@ pub fn row_of(rows: &[DeliveryRow], shown: &[usize], key: &DeliveryKey) -> Optio
     shown.iter().position(|&i| &rows[i].key == key)
 }
 
+/// The three parts of a detail page's breadcrumb: the archive's page name,
+/// the Customer (or Supplier) and the date. The first leads back to the table.
+pub fn breadcrumb_parts(archive: &str, name: &str, date: &str) -> [String; 3] {
+    [archive.to_owned(), name.to_owned(), date.to_owned()]
+}
+
+/// Whether Esc leaves the detail page for the table. Esc first belongs to
+/// whatever is open on top of the page (a dialog, a name being edited).
+pub fn esc_goes_back(dialog_open: bool) -> bool {
+    !dialog_open
+}
+
 /// Why the Deliveries table has no rows to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyKind {
@@ -361,6 +373,20 @@ mod tests {
         // A row that is no longer there is not opened.
         assert_eq!(row_to_open(RowEvent::Enter, Some(10), 10), None);
         assert_eq!(row_to_open(RowEvent::DoubleClicked(12), None, 10), None);
+    }
+
+    #[test]
+    fn the_breadcrumb_runs_from_the_archive_to_the_name_to_the_date() {
+        assert_eq!(
+            breadcrumb_parts("Pengiriman", "Puskesmas Ubung", "17 Desember 2026"),
+            ["Pengiriman", "Puskesmas Ubung", "17 Desember 2026"]
+        );
+    }
+
+    #[test]
+    fn esc_goes_back_unless_a_dialog_is_open() {
+        assert!(esc_goes_back(false));
+        assert!(!esc_goes_back(true));
     }
 
     #[test]

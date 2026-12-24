@@ -155,7 +155,6 @@ delivery-details-saving = Saving and updating Discord…
 delivery-details-saved = Saved.
 
 ## Verify and free space (a section of the delivery detail)
-free-space-heading = Discord copies and disk space
 free-space-verify-button = Check Discord copies
 free-space-verify-running = Checking the Discord copies…
 free-space-verify-result = { $verified ->
@@ -168,10 +167,11 @@ free-space-verify-result = { $verified ->
 }
 free-space-button = Free space…
 free-space-nothing = No photo here is uploaded yet, so there is nothing to free.
-free-space-confirm = Delete { $photos ->
+free-space-dialog-title = Delete { $photos ->
     [one] 1 photo
    *[other] { $photos } photos
-} ({ $size }) from this computer? Each photo is checked in Discord first; any photo whose Discord copy is missing is kept. Nothing is deleted in Discord.
+} ({ $size }) from this computer?
+free-space-dialog-description = Each photo is checked in Discord first; any photo whose Discord copy is missing is kept. Nothing is deleted in Discord.
 free-space-confirm-button = Delete { $photos ->
     [one] 1 photo
    *[other] { $photos } photos

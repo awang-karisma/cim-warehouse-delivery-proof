@@ -5,7 +5,8 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Sizable, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Window,
+    App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled,
+    Window,
 };
 use warehouse_delivery_proof::notice::Notice;
 use warehouse_delivery_proof::settings::{self, Settings};
@@ -56,6 +57,16 @@ impl SupplierView {
     }
 }
 
+impl SupplierView {
+    /// Puts the focus on the table (or the open detail), so Ctrl+F and F5
+    /// work as soon as the page shows.
+    pub fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        if let Some(deliveries) = &self.deliveries {
+            deliveries.update(cx, |deliveries, cx| deliveries.focus_page(window, cx));
+        }
+    }
+}
+
 impl EventEmitter<OpenSettingsPage> for SupplierView {}
 
 impl Render for SupplierView {
@@ -63,6 +74,7 @@ impl Render for SupplierView {
         if !self.configured {
             return v_flex()
                 .gap_3()
+                .p_6()
                 .child(empty_state(
                     cx.t("supplier-not-configured-title"),
                     cx.t("supplier-not-configured"),
@@ -77,13 +89,10 @@ impl Render for SupplierView {
         let upload = GroupBox::new()
             .title(Label::new(cx.t("supplier-upload-heading")))
             .child(self.upload_now.clone().expect("configured supplier view"));
-        let deliveries = GroupBox::new()
-            .title(Label::new(cx.t("supplier-receipts-heading")))
-            .child(self.deliveries.clone().expect("configured supplier view"));
-        v_flex()
-            .gap_4()
-            .child(upload)
-            .child(deliveries)
-            .into_any_element()
+        crate::archive_layout::archive_page(
+            Some(upload.into_any_element()),
+            self.deliveries.as_ref().expect("configured supplier view"),
+            cx,
+        )
     }
 }
