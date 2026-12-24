@@ -17,6 +17,7 @@ use warehouse_delivery_proof::upload_engine::{DeliveryKey, UploadEngine};
 
 struct World {
     proof_folder: TempDir,
+    supplier_folder: TempDir,
     data_folder: TempDir,
     forum: Arc<FakeProofForum>,
 }
@@ -25,6 +26,7 @@ impl World {
     fn new() -> Self {
         Self {
             proof_folder: TempDir::new().unwrap(),
+            supplier_folder: TempDir::new().unwrap(),
             data_folder: TempDir::new().unwrap(),
             forum: Arc::new(FakeProofForum::new()),
         }
@@ -44,6 +46,23 @@ impl World {
             self.ledger_path(),
             Arc::new(FixedClock(date(2026, 12, 18))),
         )
+    }
+
+    fn supplier_engine(&self) -> UploadEngine {
+        UploadEngine::new_supplier(
+            self.supplier_folder.path(),
+            self.forum.clone(),
+            self.ledger_path(),
+            Arc::new(FixedClock(date(2026, 12, 18))),
+        )
+    }
+
+    /// Copies a fixture photo to `relative` inside the Supplier Folder.
+    fn put_supplier(&self, relative: &str, fixture: &str) -> PathBuf {
+        let path = self.supplier_folder.path().join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(fixture_path(fixture), &path).unwrap();
+        path
     }
 
     /// Copies a fixture photo to `relative` inside the Proof Folder.
@@ -1343,4 +1362,71 @@ fn noisy_jpeg(width: u32, height: u32) -> Vec<u8> {
         )
         .unwrap();
     bytes
+}
+
+#[test]
+fn supplier_pass_scans_supplier_date_folders_into_one_supplier_post_per_supplier() {
+    let world = World::new();
+    world.put_supplier("CV Maju Jaya/2026-12-17/IMG_0001.jpg", "red-8x6.jpg");
+    world.put_supplier("CV Maju Jaya/2026-12-17/IMG_0002.png", "green-6x8.png");
+    world.put_supplier("CV Maju Jaya/2026-12-10/IMG_0003.jpg", "blue-8x6.jpg");
+    world.put_supplier("PT Sinar/2026-12-17/IMG_0004.jpg", "red-8x6.jpg");
+    world.put_supplier("loose.jpg", "red-8x6.jpg");
+
+    let scan = world.supplier_engine().scan().unwrap();
+    assert_eq!(scan.deliveries.len(), 3);
+    assert_eq!(scan.unplaced_photos.len(), 1);
+
+    let report = world.supplier_engine().upload_pass().unwrap();
+    assert_eq!(report.uploaded_photos, 4);
+
+    assert!(
+        world.forum.customer_posts().is_empty(),
+        "nothing lands in the Customer forum"
+    );
+    let posts = world.forum.supplier_posts();
+    assert_eq!(posts.len(), 2);
+    let maju = world.forum.supplier_posts_titled("CV Maju Jaya");
+    assert_eq!(maju.len(), 1);
+    let mut labels: Vec<_> = maju[0]
+        .messages
+        .iter()
+        .skip(1)
+        .map(|m| m.label.clone())
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["10 Desember 2026", "17 Desember 2026"]);
+    assert_eq!(world.forum.supplier_posts_titled("PT Sinar").len(), 1);
+
+    let again = world.supplier_engine().upload_pass().unwrap();
+    assert_eq!(again.uploaded_photos, 0);
+    assert_eq!(world.forum.supplier_posts().len(), 2);
+}
+
+#[test]
+fn a_matching_customer_upload_is_not_repeated_in_the_supplier_archive_or_vice_versa() {
+    let world = World::new();
+    world.put("Toko Abadi/2026-12-17/a.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+    assert_eq!(world.attachment_count(), 1);
+
+    world.put_supplier("Toko Abadi/2026-12-17/a.jpg", "red-8x6.jpg");
+    let report = world.supplier_engine().upload_pass().unwrap();
+    assert_eq!(report.uploaded_photos, 1, "Supplier history is independent");
+
+    // The Customer archive was not touched again.
+    assert_eq!(world.post("Toko Abadi").messages.len(), 2);
+    let supplier = world.forum.supplier_posts_titled("Toko Abadi");
+    assert_eq!(supplier.len(), 1);
+    assert_eq!(supplier[0].messages.len(), 2);
+
+    assert_eq!(world.engine().upload_pass().unwrap().uploaded_photos, 0);
+    assert_eq!(
+        world
+            .supplier_engine()
+            .upload_pass()
+            .unwrap()
+            .uploaded_photos,
+        0
+    );
 }

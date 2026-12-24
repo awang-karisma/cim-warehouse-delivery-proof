@@ -40,6 +40,8 @@ pub struct FakeAttachment {
 struct State {
     next_id: u64,
     posts: Vec<FakeCustomerPost>,
+    /// Posts in the separate Supplier Proof Forum.
+    supplier_posts: Vec<FakeCustomerPost>,
     fail_next_post_message: Option<ProofForumError>,
     /// Calls to let through, then the error the next call fails with.
     fail_after: Option<(usize, ProofForumError)>,
@@ -67,6 +69,7 @@ impl State {
     fn post_mut(&mut self, id: &CustomerPostId) -> Result<&mut FakeCustomerPost, ProofForumError> {
         self.posts
             .iter_mut()
+            .chain(self.supplier_posts.iter_mut())
             .find(|p| &p.id == id)
             .ok_or(ProofForumError::NotFound)
     }
@@ -94,6 +97,19 @@ impl FakeProofForum {
     /// The Customer Posts titled exactly `title`.
     pub fn customer_posts_titled(&self, title: &str) -> Vec<FakeCustomerPost> {
         self.customer_posts()
+            .into_iter()
+            .filter(|p| p.title == title)
+            .collect()
+    }
+
+    /// Everything in the Supplier Proof Forum, in creation order.
+    pub fn supplier_posts(&self) -> Vec<FakeCustomerPost> {
+        self.state().supplier_posts.clone()
+    }
+
+    /// The Supplier Posts titled exactly `title`.
+    pub fn supplier_posts_titled(&self, title: &str) -> Vec<FakeCustomerPost> {
+        self.supplier_posts()
             .into_iter()
             .filter(|p| p.title == title)
             .collect()
@@ -155,25 +171,29 @@ impl ProofForum for FakeProofForum {
         title: &str,
         first_message: &str,
     ) -> Result<CustomerPost, ProofForumError> {
+        self.create_post(false, title, first_message)
+    }
+
+    fn list_supplier_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
         let mut state = self.state();
         state.take_failure()?;
-        // In a forum, the post and its first message share one id.
-        let id = state.new_id();
-        state.posts.push(FakeCustomerPost {
-            id: CustomerPostId(id.clone()),
-            title: title.to_owned(),
-            archived: false,
-            messages: vec![FakeMessage {
-                id: MessageId(id.clone()),
-                label: first_message.to_owned(),
-                attachments: Vec::new(),
-            }],
-        });
-        Ok(CustomerPost {
-            id: CustomerPostId(id),
-            title: title.to_owned(),
-            archived: false,
-        })
+        Ok(state
+            .supplier_posts
+            .iter()
+            .map(|p| CustomerPost {
+                id: p.id.clone(),
+                title: p.title.clone(),
+                archived: p.archived,
+            })
+            .collect())
+    }
+
+    fn create_supplier_post(
+        &self,
+        title: &str,
+        first_message: &str,
+    ) -> Result<CustomerPost, ProofForumError> {
+        self.create_post(true, title, first_message)
     }
 
     fn rename_customer_post(
@@ -271,5 +291,43 @@ impl ProofForum for FakeProofForum {
 
     fn customer_post_url(&self, post: &CustomerPostId) -> String {
         discord_post_url(SERVER_ID, post)
+    }
+
+    fn supplier_post_url(&self, post: &CustomerPostId) -> String {
+        discord_post_url(SERVER_ID, post)
+    }
+}
+
+impl FakeProofForum {
+    fn create_post(
+        &self,
+        supplier: bool,
+        title: &str,
+        first_message: &str,
+    ) -> Result<CustomerPost, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        // In a forum, the post and its first message share one id.
+        let id = state.new_id();
+        let post = FakeCustomerPost {
+            id: CustomerPostId(id.clone()),
+            title: title.to_owned(),
+            archived: false,
+            messages: vec![FakeMessage {
+                id: MessageId(id.clone()),
+                label: first_message.to_owned(),
+                attachments: Vec::new(),
+            }],
+        };
+        if supplier {
+            state.supplier_posts.push(post);
+        } else {
+            state.posts.push(post);
+        }
+        Ok(CustomerPost {
+            id: CustomerPostId(id),
+            title: title.to_owned(),
+            archived: false,
+        })
     }
 }

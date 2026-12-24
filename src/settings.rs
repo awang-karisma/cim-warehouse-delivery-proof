@@ -133,7 +133,7 @@ impl Settings {
         };
         if supplier.supplier_folder.as_os_str().is_empty()
             || supplier.supplier_proof_forum_id.trim().is_empty()
-            || supplier.supplier_folder == self.proof_folder
+            || folders_overlap(&supplier.supplier_folder, &self.proof_folder)
             || supplier.supplier_proof_forum_id.trim() == self.proof_forum_id.trim()
         {
             return Err(invalid(
@@ -143,6 +143,51 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// Whether two folders are the same or one lies inside the other. Paths are
+/// compared normalised (`.`/`..` resolved, symlinks followed where the folder
+/// exists, Windows drive prefixes and case ignored on Windows).
+pub fn folders_overlap(first: &Path, second: &Path) -> bool {
+    overlap_with_case(first, second, cfg!(windows))
+}
+
+fn overlap_with_case(first: &Path, second: &Path, ignore_case: bool) -> bool {
+    let first = normal_components(first, ignore_case);
+    let second = normal_components(second, ignore_case);
+    first.starts_with(&second) || second.starts_with(&first)
+}
+
+fn normal_components(path: &Path, ignore_case: bool) -> Vec<String> {
+    use std::path::Component;
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let fold = |text: String| {
+        if ignore_case {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for component in resolved.components() {
+        match component {
+            Component::Prefix(prefix) => parts.push(fold(match prefix.kind() {
+                std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter) => {
+                    format!("{}:", char::from(letter))
+                }
+                _ => prefix.as_os_str().to_string_lossy().into_owned(),
+            })),
+            Component::RootDir => parts.push(String::from("/")),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.len() > 1 {
+                    parts.pop();
+                }
+            }
+            Component::Normal(name) => parts.push(fold(name.to_string_lossy().into_owned())),
+        }
+    }
+    parts
 }
 
 fn invalid(path: &Path, error: impl std::fmt::Display) -> EngineError {
@@ -258,6 +303,63 @@ mod tests {
         let settings = Settings::load(&path).unwrap();
         assert_eq!(settings.category_id.as_deref(), Some("1a"));
         assert!(!settings.start_on_boot);
+    }
+
+    #[test]
+    fn overlapping_folders_are_detected_in_both_directions() {
+        let p = Path::new;
+        assert!(overlap_with_case(p("/srv/a"), p("/srv/a"), false));
+        assert!(overlap_with_case(p("/srv/a"), p("/srv/a/b/"), false));
+        assert!(overlap_with_case(p("/srv/a/b"), p("/srv/a"), false));
+        assert!(overlap_with_case(p("/srv/a/x/.."), p("/srv/a/b"), false));
+        assert!(!overlap_with_case(p("/srv/a"), p("/srv/ab"), false));
+        assert!(!overlap_with_case(p("/srv/a"), p("/srv/b"), false));
+    }
+
+    #[test]
+    fn windows_style_paths_ignore_case_and_drive_roots_contain_everything() {
+        let p = Path::new;
+        assert!(overlap_with_case(
+            p("/srv/Bukti"),
+            p("/SRV/bukti/Pemasok"),
+            true
+        ));
+        assert!(!overlap_with_case(
+            p("/srv/Bukti"),
+            p("/SRV/bukti/Pemasok"),
+            false
+        ));
+        assert!(overlap_with_case(p("/"), p("/srv/bukti"), true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_prefixes_compare_by_drive_letter() {
+        let p = Path::new;
+        assert!(folders_overlap(p(r"C:\"), p(r"c:\Bukti Kirim")));
+        assert!(folders_overlap(p(r"C:\Bukti"), p(r"c:\BUKTI\Pemasok")));
+        assert!(!folders_overlap(p(r"C:\Bukti"), p(r"D:\Bukti")));
+    }
+
+    #[test]
+    fn a_supplier_folder_nested_with_the_proof_folder_is_invalid() {
+        for (proof, supplier) in [
+            ("/srv/bukti", "/srv/bukti"),
+            ("/srv/bukti", "/srv/bukti/pemasok"),
+            ("/srv/bukti/pelanggan", "/srv/bukti"),
+        ] {
+            let (_dir, path) = write(&format!(
+                r#"{{"proof_folder":"{proof}","server_id":"1","proof_forum_id":"2",
+                "supplier":{{"supplier_folder":"{supplier}","supplier_proof_forum_id":"3"}}}}"#
+            ));
+            let error = Settings::load(&path).unwrap_err();
+            assert_eq!(error.notice().key, keys::ERROR_SETTINGS_INVALID);
+        }
+        let (_dir, path) = write(
+            r#"{"proof_folder":"/srv/bukti","server_id":"1","proof_forum_id":"2",
+            "supplier":{"supplier_folder":"/srv/pemasok","supplier_proof_forum_id":"3"}}"#,
+        );
+        assert!(Settings::load(&path).is_ok());
     }
 
     #[test]

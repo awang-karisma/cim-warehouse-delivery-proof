@@ -577,7 +577,9 @@ impl SetupView {
         let supplier = match (self.supplier_folder.clone(), supplier_forum.trim()) {
             (None, "") => None,
             (Some(supplier_folder), forum) if !forum.is_empty() => {
-                if supplier_folder == folder || forum == forum_id.trim() {
+                if warehouse_delivery_proof::settings::folders_overlap(&supplier_folder, &folder)
+                    || forum == forum_id.trim()
+                {
                     self.set_status("supplier-settings-distinct");
                     cx.notify();
                     return;
@@ -612,11 +614,48 @@ impl SetupView {
             cx.notify();
             return;
         }
+        let Some(supplier_forum) = settings
+            .supplier
+            .as_ref()
+            .map(|supplier| supplier.supplier_proof_forum_id.clone())
+        else {
+            self.finish_save(&settings, &token, cx);
+            return;
+        };
+        // The Supplier Proof Forum gets the same permission check as the
+        // Customer one before anything is saved.
+        let Some(setup) = self.setup.clone() else {
+            self.set_status("setup-discord-error");
+            cx.notify();
+            return;
+        };
+        self.set_status("supplier-permissions-checking");
+        let server_id = settings.server_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { setup.check_permissions(&server_id, &supplier_forum) })
+                .await;
+            this.update(cx, |view, cx| {
+                match result {
+                    Ok(report) if report.sufficient() => view.finish_save(&settings, &token, cx),
+                    Ok(_) => view.set_status("supplier-permissions-missing"),
+                    Err(_) => view.set_status("supplier-forum-check-failed"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_save(&mut self, settings: &Settings, token: &str, cx: &mut Context<Self>) {
         let result = (|| -> Result<(), String> {
             let boot = crate::start_on_boot::system()?;
             boot.set_enabled(self.start_on_boot)?;
             settings.save(&settings::settings_path())?;
-            self.store.set(&token)
+            self.store.set(token)
         })();
         match result {
             Ok(()) => {
