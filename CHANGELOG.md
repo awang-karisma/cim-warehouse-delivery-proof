@@ -1,3 +1,13 @@
+## [0.1.0-dev.5](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.4...v0.1.0-dev.5) (2026-12-24)
+
+### Features
+
+* separate delivery and photo intake workspaces ([4e9203a](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/4e9203ab81f15930b0c62f6539e41d6d8634c6f7))
+
+### Bug Fixes
+
+* validate Windows intake paths from the drive root ([cb7fe37](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/cb7fe373ca840a3338598f87b6dc6dd3c24eed68))
+
 ## [0.1.0-dev.4](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.3...v0.1.0-dev.4) (2026-12-22)
 
 ### Features
