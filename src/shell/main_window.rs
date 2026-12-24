@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{I18n, Shell, Translate};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
-use crate::deliveries::table_view::DeliveriesView;
+use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage};
 use crate::i18n::{Language, Message};
 use crate::photo_organizer_view::PhotoOrganizerView;
 use crate::supplier_view::SupplierView;
@@ -75,14 +75,29 @@ impl MainWindow {
             });
         })
         .detach();
+        let supplier = cx.new(|cx| SupplierView::new(window, cx));
+        // "Buka Pengaturan" in an empty state switches to the Settings tab.
+        cx.subscribe(&deliveries, |this, _, _: &OpenSettingsPage, cx| {
+            this.show_settings(cx)
+        })
+        .detach();
+        cx.subscribe(&supplier, |this, _, _: &OpenSettingsPage, cx| {
+            this.show_settings(cx)
+        })
+        .detach();
         Self {
             workspace: Workspace::Deliveries,
             workspace_scroll: Workspace::ALL.map(|_| ScrollHandle::new()),
             upload_now,
             deliveries,
-            supplier: cx.new(|cx| SupplierView::new(window, cx)),
+            supplier,
             photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
         }
+    }
+
+    fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.workspace = Workspace::Settings;
+        cx.notify();
     }
 
     fn navigation(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

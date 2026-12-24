@@ -43,6 +43,7 @@ pub fn run(options: Options) {
         .with_assets(gpui_kit::assets::Assets) // without it, components' icons render blank
         .run(move |cx| {
             gpui_kit::init(cx);
+            crate::deliveries::table_view::bind_keys(cx);
             gpui_kit::component::set_locale(language.code());
             cx.set_quit_mode(QuitMode::Explicit); // closing the window no longer quits
             cx.set_global(I18n(Translator::new(language)));

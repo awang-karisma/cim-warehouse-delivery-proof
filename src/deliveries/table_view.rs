@@ -5,8 +5,10 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
+use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
+use gpui_kit::component::empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::table::{
     Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
@@ -14,16 +16,22 @@ use gpui_kit::component::table::{
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
+use std::collections::HashMap;
+
 use jiff::civil::Date;
 use warehouse_delivery_proof::notice::Notice;
 use warehouse_delivery_proof::proof_forum::CustomerPostId;
 use warehouse_delivery_proof::upload_engine::{
-    EngineError, IdentityProblem, ProofFolderScan, UnplacedReason, UploadPassReport,
+    DeliveryDetails, DeliveryKey, EngineError, IdentityProblem, ProofFolderScan, UnplacedReason,
+    UploadPassReport,
 };
 
 use super::detail_view::{DeliveryDetailView, DetailEvent};
 use super::free_space_view::{FreeSpaceFinished, FreeSpaceView};
-use super::{DeliveryRow, DeliveryStatus, Query, SortColumn, SortOrder, rows, visible};
+use super::{
+    DeliveryRow, DeliveryStatus, EmptyKind, Query, RowEvent, SortColumn, SortOrder, add_details,
+    empty_kind, row_of, row_to_open, rows, visible,
+};
 use crate::i18n::{self, Language, Message};
 use crate::shell::Translate;
 use crate::upload_now_view::MakeEngine;
@@ -65,6 +73,39 @@ pub fn open_customer_post(url: &str, cx: &App) {
     cx.open_url(url);
 }
 
+actions!(deliveries, [FocusSearch, ScanAgain, OpenSelectedRow]);
+
+const VIEW_CONTEXT: &str = "DeliveriesView";
+const TABLE_CONTEXT: &str = "DeliveriesTable";
+
+/// Binds Ctrl+F (search), F5 (scan again) and Enter (open the selected row).
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-f", FocusSearch, Some(VIEW_CONTEXT)),
+        KeyBinding::new("f5", ScanAgain, Some(VIEW_CONTEXT)),
+        KeyBinding::new("enter", OpenSelectedRow, Some(TABLE_CONTEXT)),
+    ]);
+}
+
+/// Asks the window to show the Settings page.
+pub struct OpenSettingsPage;
+
+/// An `Empty` state with a message and one button that does what the message
+/// says to do.
+pub(crate) fn empty_state(
+    title: SharedString,
+    description: SharedString,
+    action: Button,
+) -> impl IntoElement {
+    Empty::new()
+        .header(
+            EmptyHeader::new()
+                .title(EmptyTitle::new().child(title))
+                .description(EmptyDescription::new().child(description)),
+        )
+        .content(EmptyContent::new().child(action))
+}
+
 /// Table columns, in display order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Col {
@@ -72,18 +113,21 @@ enum Col {
     DeliveryDate,
     Photos,
     Pending,
+    Staff,
+    Courier,
     Status,
     Discord,
 }
 
-const COLUMNS: [Col; 6] = [
-    Col::Customer,
-    Col::DeliveryDate,
-    Col::Photos,
-    Col::Pending,
-    Col::Status,
-    Col::Discord,
-];
+/// The columns of a Customer table; a Supplier table has no Staff or Courier.
+fn columns(supplier: bool) -> Vec<Col> {
+    let mut columns = vec![Col::Customer, Col::DeliveryDate, Col::Photos, Col::Pending];
+    if !supplier {
+        columns.extend([Col::Staff, Col::Courier]);
+    }
+    columns.extend([Col::Status, Col::Discord]);
+    columns
+}
 
 /// The DataTable's data: every row of the latest scan, and which of them
 /// the query shows, in order.
@@ -92,6 +136,7 @@ pub struct DeliveriesTable {
     query: Query,
     shown: Vec<usize>,
     supplier: bool,
+    columns: Vec<Col>,
 }
 
 impl DeliveriesTable {
@@ -101,6 +146,7 @@ impl DeliveriesTable {
             query: Query::default(),
             shown: Vec::new(),
             supplier,
+            columns: columns(supplier),
         }
     }
 
@@ -131,7 +177,7 @@ impl DeliveriesTable {
 
 impl TableDelegate for DeliveriesTable {
     fn columns_count(&self, _: &App) -> usize {
-        COLUMNS.len()
+        self.columns.len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -139,7 +185,7 @@ impl TableDelegate for DeliveriesTable {
     }
 
     fn column(&self, col_ix: usize, cx: &App) -> Column {
-        match COLUMNS[col_ix] {
+        match self.columns[col_ix] {
             Col::Customer => Column::new(
                 "customer",
                 cx.t(self.text_key("deliveries-column-customer", "supplier-column-supplier")),
@@ -167,6 +213,10 @@ impl TableDelegate for DeliveriesTable {
             )
             .width(px(90.))
             .text_right(),
+            Col::Staff => Column::new("staff", cx.t("deliveries-column-staff")).width(px(160.)),
+            Col::Courier => {
+                Column::new("courier", cx.t("deliveries-column-courier")).width(px(130.))
+            }
             Col::Status => Column::new(
                 "status",
                 cx.t(self.text_key("deliveries-column-status", "supplier-column-status")),
@@ -188,7 +238,7 @@ impl TableDelegate for DeliveriesTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        let column = match COLUMNS[col_ix] {
+        let column = match self.columns[col_ix] {
             Col::Customer => SortColumn::Customer,
             Col::DeliveryDate => SortColumn::DeliveryDate,
             _ => return,
@@ -212,7 +262,7 @@ impl TableDelegate for DeliveriesTable {
         let Some(row) = self.row(row_ix) else {
             return div().into_any_element();
         };
-        match COLUMNS[col_ix] {
+        match self.columns[col_ix] {
             Col::Customer => div().child(row.key.customer.clone()).into_any_element(),
             Col::DeliveryDate => div()
                 .child(format_date(cx, row.key.delivery_date))
@@ -221,6 +271,8 @@ impl TableDelegate for DeliveriesTable {
             Col::Pending => div()
                 .child(row.pending_count.to_string())
                 .into_any_element(),
+            Col::Staff => name_cell(row.responsible_staff.as_deref(), cx),
+            Col::Courier => name_cell(row.courier.as_deref(), cx),
             // In a row of their own, so the tag and the link keep their width.
             Col::Status => h_flex()
                 .child(status_tag_kind(row.status, self.supplier, cx))
@@ -256,11 +308,13 @@ impl TableDelegate for DeliveriesTable {
         let Some(row) = self.row(row_ix) else {
             return String::new();
         };
-        match COLUMNS[col_ix] {
+        match self.columns[col_ix] {
             Col::Customer => row.key.customer.clone(),
             Col::DeliveryDate => format_date(cx, row.key.delivery_date).to_string(),
             Col::Photos => row.photo_count.to_string(),
             Col::Pending => row.pending_count.to_string(),
+            Col::Staff => row.responsible_staff.clone().unwrap_or_default(),
+            Col::Courier => row.courier.clone().unwrap_or_default(),
             Col::Status => cx.t(row.status.key()).to_string(),
             Col::Discord => row.customer_post_url.clone().unwrap_or_default(),
         }
@@ -285,6 +339,17 @@ impl TableDelegate for DeliveriesTable {
             .justify_center()
             .text_color(cx.theme().muted_foreground)
             .child(cx.t(key))
+    }
+}
+
+/// A Staff or Courier cell: the name, or a dash when none is set.
+fn name_cell(name: Option<&str>, cx: &App) -> AnyElement {
+    match name {
+        Some(name) => div().child(name.to_string()).into_any_element(),
+        None => div()
+            .text_color(cx.theme().muted_foreground)
+            .child("—")
+            .into_any_element(),
     }
 }
 
@@ -330,12 +395,40 @@ pub(crate) fn status_tag_kind(status: DeliveryStatus, supplier: bool, cx: &App) 
     tag.small().child(cx.t(key))
 }
 
+/// Reads each Delivery's Responsible Staff and Courier. A Delivery whose
+/// names can't be read shows none rather than failing the whole table.
+fn read_details(
+    engine: &warehouse_delivery_proof::upload_engine::UploadEngine,
+    scan: &ProofFolderScan,
+) -> HashMap<DeliveryKey, DeliveryDetails> {
+    scan.deliveries
+        .iter()
+        .filter_map(|delivery| {
+            let key = DeliveryKey {
+                customer: delivery.customer.clone(),
+                delivery_date: delivery.delivery_date,
+            };
+            match engine.delivery_details(&key) {
+                Ok(details) => Some((key, details)),
+                Err(error) => {
+                    log::warn!("could not read the names of {key:?}: {error}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 pub struct DeliveriesView {
     make_engine: MakeEngine,
     table: Entity<TableState<DeliveriesTable>>,
     customer_filter: Entity<InputState>,
     date_filter: Entity<DatePickerState>,
     detail: Option<Entity<DeliveryDetailView>>,
+    /// The Delivery whose detail is open, to select its row again on return.
+    opened: Option<DeliveryKey>,
+    /// Responsible Staff and Courier per Delivery, read with the latest scan.
+    details: HashMap<DeliveryKey, DeliveryDetails>,
     /// The latest scan, kept to rebuild the rows when the pass result changes.
     scan: Option<ProofFolderScan>,
     /// The error the last upload pass stopped with, if it did.
@@ -380,8 +473,16 @@ impl DeliveriesView {
         let date_filter = cx.new(|cx| DatePickerState::range(window, cx).date_format("%d/%m/%Y"));
         let subscriptions = vec![
             cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
-                if let TableEvent::SelectRow(row_ix) = event {
-                    this.open_detail(*row_ix, window, cx);
+                // Arrow keys and a single click only select; Enter and a double
+                // click open the detail.
+                match event {
+                    TableEvent::SelectRow(row_ix) => {
+                        this.row_event(RowEvent::Selected(*row_ix), window, cx)
+                    }
+                    TableEvent::DoubleClickedRow(row_ix) => {
+                        this.row_event(RowEvent::DoubleClicked(*row_ix), window, cx)
+                    }
+                    _ => {}
                 }
             }),
             cx.subscribe(&customer_filter, |this, input, event: &InputEvent, cx| {
@@ -405,6 +506,8 @@ impl DeliveriesView {
             customer_filter,
             date_filter,
             detail: None,
+            opened: None,
+            details: HashMap::new(),
             scan: None,
             failure: None,
             scan_error: None,
@@ -437,15 +540,26 @@ impl DeliveriesView {
         self.scan_error = None;
         cx.notify();
         let make_engine = self.make_engine.clone();
+        let supplier = self.supplier;
         cx.spawn(async move |this, cx| {
             let scan = cx
                 .background_executor()
-                .spawn(async move { make_engine().and_then(|engine| engine.scan()) })
+                .spawn(async move {
+                    let engine = make_engine()?;
+                    let scan = engine.scan()?;
+                    let details = if supplier {
+                        HashMap::new()
+                    } else {
+                        read_details(&engine, &scan)
+                    };
+                    Ok((scan, details))
+                })
                 .await;
             this.update(cx, |view, cx| {
                 view.scanning = false;
                 match scan {
-                    Ok(mut scan) => {
+                    Ok((mut scan, details)) => {
+                        view.details = details;
                         crate::shell::update_identity_attention(
                             view.upload_kind(),
                             Ok(
@@ -471,7 +585,7 @@ impl DeliveriesView {
                         view.scan = Some(scan);
                         view.scan_error = None;
                     }
-                    Err(error) => {
+                    Err::<_, EngineError>(error) => {
                         crate::shell::update_identity_attention(
                             view.upload_kind(),
                             Err(error.clone()),
@@ -643,11 +757,12 @@ impl DeliveriesView {
     }
 
     fn refresh_rows(&mut self, cx: &mut Context<Self>) {
-        let rows = self
+        let mut rows = self
             .scan
             .as_ref()
             .map(|scan| rows(scan, self.failure.as_ref()))
             .unwrap_or_default();
+        add_details(&mut rows, &self.details);
         if let Some(detail) = &self.detail {
             detail.update(cx, |detail, cx| detail.refresh(&rows, cx));
         }
@@ -674,6 +789,7 @@ impl DeliveriesView {
         let Some(row) = self.table.read(cx).delegate().row(row_ix).cloned() else {
             return;
         };
+        let key = row.key.clone();
         let free_space = cx.new(|_| FreeSpaceView::new(row.key.clone(), self.make_engine.clone()));
         self._subscriptions.push(
             cx.subscribe(&free_space, |this, _, _: &FreeSpaceFinished, cx| {
@@ -697,18 +813,45 @@ impl DeliveriesView {
         let subscription = cx.subscribe_in(
             &detail,
             window,
-            |this, _, event: &DetailEvent, _, cx| match event {
-                DetailEvent::Back => this.close_detail(cx),
+            |this, _, event: &DetailEvent, window, cx| match event {
+                DetailEvent::Back => this.close_detail(window, cx),
             },
         );
         self._subscriptions.push(subscription);
+        self.opened = Some(key);
         self.detail = Some(detail);
         cx.notify();
     }
 
-    fn close_detail(&mut self, cx: &mut Context<Self>) {
+    /// Applies what staff did to a row: opens the detail when the rule says so.
+    fn row_event(&mut self, event: RowEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let table = self.table.read(cx);
+        let open = row_to_open(event, table.selected_row(), table.delegate().shown.len());
+        if let Some(row_ix) = open {
+            self.open_detail(row_ix, window, cx);
+        }
+    }
+
+    /// Back from the detail: the Delivery's row is selected again, scrolled
+    /// into view, and has the focus, so the arrow keys carry on from it.
+    fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.detail = None;
-        self.table.update(cx, |table, cx| table.clear_selection(cx));
+        let opened = self.opened.take();
+        let focus = self.table.update(cx, |table, cx| {
+            let delegate = table.delegate();
+            let row = opened.and_then(|key| row_of(&delegate.rows, &delegate.shown, &key));
+            match row {
+                Some(row_ix) => {
+                    table.set_selected_row(row_ix, cx);
+                    table.scroll_to_row(row_ix, cx);
+                }
+                None => table.clear_selection(cx),
+            }
+            table.focus_handle(cx)
+        });
+        window.focus(&focus, cx);
+        // The names may have been saved in the detail.
+        self.scan(cx);
         cx.notify();
     }
 
@@ -734,11 +877,12 @@ impl DeliveriesView {
         h_flex()
             .gap_2()
             .child(
-                div()
-                    .w_full()
-                    .min_w(px(200.))
-                    .max_w(px(280.))
-                    .child(Input::new(&self.customer_filter).small().cleanable(true)),
+                div().w_full().min_w(px(200.)).max_w(px(280.)).child(
+                    Input::new(&self.customer_filter)
+                        .small()
+                        .cleanable(true)
+                        .suffix(Kbd::label("Ctrl+F").appearance(false)),
+                ),
             )
             .child(
                 div().w_full().min_w(px(200.)).max_w(px(280.)).child(
@@ -764,13 +908,112 @@ impl DeliveriesView {
                     } else {
                         "deliveries-scan-button"
                     }))
+                    .child(Kbd::label("F5").appearance(false))
+                    .tooltip_with_action(
+                        cx.t("table-shortcut-rescan"),
+                        &ScanAgain,
+                        Some(VIEW_CONTEXT),
+                    )
                     .loading(self.scanning)
                     .on_click(cx.listener(|view, _, _, cx| view.scan(cx))),
             )
     }
 
+    /// Takes the filters off, so the hidden Deliveries show again.
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.customer_filter
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.date_filter.update(cx, |picker, cx| {
+            picker.set_date_time(DateTime::Range(None, None), window, cx)
+        });
+        self.update_query(cx, |query| {
+            query.customer.clear();
+            query.from = None;
+            query.to = None;
+        });
+    }
+
+    /// What replaces the table when it has no rows: what happened, and a
+    /// button that does the next thing.
+    fn empty_view(&self, kind: EmptyKind, cx: &mut Context<Self>) -> AnyElement {
+        let supplier = self.supplier;
+        match kind {
+            EmptyKind::ScanFailed => {
+                let problem = self
+                    .scan_error
+                    .as_ref()
+                    .map(|notice| cx.message(&Message::from(notice)))
+                    .unwrap_or_default();
+                empty_state(
+                    cx.t("table-scan-failed-title"),
+                    problem,
+                    Button::new("empty-open-settings")
+                        .primary()
+                        .small()
+                        .label(cx.t("table-open-settings"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettingsPage))),
+                )
+                .into_any_element()
+            }
+            EmptyKind::NoDeliveries => empty_state(
+                cx.t(if supplier {
+                    "supplier-empty-title"
+                } else {
+                    "deliveries-empty-title"
+                }),
+                cx.t(if supplier {
+                    "supplier-empty-description"
+                } else {
+                    "deliveries-empty-description"
+                }),
+                Button::new("empty-scan-again")
+                    .primary()
+                    .small()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .label(cx.t(if supplier {
+                        "supplier-scan-button"
+                    } else {
+                        "deliveries-scan-button"
+                    }))
+                    .on_click(cx.listener(|view, _, _, cx| view.scan(cx))),
+            )
+            .into_any_element(),
+            EmptyKind::NoMatch => empty_state(
+                cx.t("table-no-match-title"),
+                cx.t(if supplier {
+                    "supplier-none-match"
+                } else {
+                    "deliveries-none-match"
+                }),
+                Button::new("empty-clear-filters")
+                    .primary()
+                    .small()
+                    .label(cx.t("table-clear-filters"))
+                    .on_click(cx.listener(|view, _, window, cx| view.clear_filters(window, cx))),
+            )
+            .into_any_element(),
+        }
+    }
+
+    /// The empty state that replaces the table, if there is one.
+    fn empty_kind(&self, cx: &App) -> Option<EmptyKind> {
+        let table = self.table.read(cx).delegate();
+        empty_kind(
+            table.rows.len(),
+            table.shown.len(),
+            self.scan_error.is_some(),
+            self.scanning,
+        )
+    }
+
+    fn shows_empty_state(&self, cx: &App) -> bool {
+        self.empty_kind(cx) == Some(EmptyKind::ScanFailed)
+    }
+
     fn status_line(&self, cx: &mut Context<Self>) -> Option<Label> {
-        if let Some(error) = &self.scan_error {
+        if let Some(error) = &self.scan_error
+            && !self.shows_empty_state(cx)
+        {
             return Some(
                 Label::new(cx.message(&Message::from(error))).text_color(cx.theme().danger),
             );
@@ -1023,20 +1266,43 @@ impl DeliveriesView {
     }
 }
 
+impl EventEmitter<OpenSettingsPage> for DeliveriesView {}
+
 impl Render for DeliveriesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.retranslate(window, cx);
         if let Some(detail) = &self.detail {
             return v_flex().gap_3().p_4().child(detail.clone());
         }
+        let body = match self.empty_kind(cx) {
+            Some(kind) => self.empty_view(kind, cx),
+            None => div()
+                .key_context(TABLE_CONTEXT)
+                .size_full()
+                .on_action(cx.listener(|view, _: &OpenSelectedRow, window, cx| {
+                    view.row_event(RowEvent::Enter, window, cx)
+                }))
+                .child(DataTable::new(&self.table).stripe(true).small())
+                .into_any_element(),
+        };
         v_flex()
+            .key_context(VIEW_CONTEXT)
+            .on_action(cx.listener(|view, _: &FocusSearch, window, cx| {
+                let handle = view.customer_filter.focus_handle(cx);
+                window.focus(&handle, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ScanAgain, _, cx| view.scan(cx)))
+            .size_full()
             .gap_3()
             .p_4()
             .child(self.toolbar(cx))
+            // 320 px where the page has no height of its own, all the room left where it does.
             .child(
                 div()
-                    .h(px(320.))
-                    .child(DataTable::new(&self.table).stripe(true).small()),
+                    .flex_1()
+                    .flex_basis(px(320.))
+                    .min_h(px(240.))
+                    .child(body),
             )
             .children(self.status_line(cx))
             .child(self.scan_issues(cx))

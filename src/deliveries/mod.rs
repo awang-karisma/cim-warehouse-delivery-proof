@@ -12,10 +12,13 @@ pub mod gallery_view;
 pub mod table_view;
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use jiff::civil::Date;
 use warehouse_delivery_proof::notice::Notice;
-use warehouse_delivery_proof::upload_engine::{DeliveryKey, EngineError, ProofFolderScan};
+use warehouse_delivery_proof::upload_engine::{
+    DeliveryDetails, DeliveryKey, EngineError, ProofFolderScan,
+};
 
 /// Where a Delivery stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +57,10 @@ pub struct DeliveryRow {
     pub customer_post_url: Option<String>,
     /// Why the last upload pass stopped at this Delivery.
     pub error: Option<Notice>,
+    /// The Responsible Staff and Courier set on the Delivery. Filled in by
+    /// [`add_details`]; always `None` for a Supplier Receipt.
+    pub responsible_staff: Option<String>,
+    pub courier: Option<String>,
 }
 
 /// The rows for every Delivery in `scan`, in scan order. `failure` is the
@@ -87,9 +94,82 @@ pub fn rows(scan: &ProofFolderScan, failure: Option<&EngineError>) -> Vec<Delive
                 status,
                 customer_post_url: delivery.customer_post_url.clone(),
                 error,
+                responsible_staff: None,
+                courier: None,
             }
         })
         .collect()
+}
+
+/// Sets each row's Responsible Staff and Courier from `details`.
+pub fn add_details(rows: &mut [DeliveryRow], details: &HashMap<DeliveryKey, DeliveryDetails>) {
+    for row in rows {
+        if let Some(details) = details.get(&row.key) {
+            row.responsible_staff.clone_from(&details.responsible_staff);
+            row.courier.clone_from(&details.courier);
+        }
+    }
+}
+
+/// What staff did to a table row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowEvent {
+    /// The row became the selected one: an arrow key, or a single click.
+    Selected(usize),
+    DoubleClicked(usize),
+    /// Enter, with the table focused.
+    Enter,
+}
+
+/// The row whose detail to open for `event`, among `shown` rows with
+/// `selected` selected. Moving through the table only selects; opening takes
+/// Enter or a double click.
+pub fn row_to_open(event: RowEvent, selected: Option<usize>, shown: usize) -> Option<usize> {
+    let row = match event {
+        RowEvent::Selected(_) => None,
+        RowEvent::DoubleClicked(row) => Some(row),
+        RowEvent::Enter => selected,
+    };
+    row.filter(|&row| row < shown)
+}
+
+/// The table row of `key` among the `shown` rows (indexes into `rows`), for
+/// selecting it again when the detail closes. `None` when a rescan or a
+/// filter has taken it away.
+pub fn row_of(rows: &[DeliveryRow], shown: &[usize], key: &DeliveryKey) -> Option<usize> {
+    shown.iter().position(|&i| &rows[i].key == key)
+}
+
+/// Why the Deliveries table has no rows to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyKind {
+    /// The scan failed: the folder is missing or not set.
+    ScanFailed,
+    /// The folder holds no Deliveries.
+    NoDeliveries,
+    /// The filters hide every Delivery.
+    NoMatch,
+}
+
+/// The empty state to show instead of the table, if any. `total` rows were
+/// scanned and `shown` pass the filters.
+pub fn empty_kind(
+    total: usize,
+    shown: usize,
+    scan_failed: bool,
+    scanning: bool,
+) -> Option<EmptyKind> {
+    if shown > 0 {
+        None
+    } else if total > 0 {
+        Some(EmptyKind::NoMatch)
+    } else if scanning {
+        None
+    } else if scan_failed {
+        Some(EmptyKind::ScanFailed)
+    } else {
+        Some(EmptyKind::NoDeliveries)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +343,84 @@ mod tests {
         )
         .upload_pass()
         .unwrap_err()
+    }
+
+    #[test]
+    fn selecting_a_row_never_opens_it_but_enter_and_double_click_do() {
+        // Arrow keys and a single click both arrive as a selection.
+        assert_eq!(row_to_open(RowEvent::Selected(3), None, 10), None);
+        assert_eq!(row_to_open(RowEvent::Selected(3), Some(3), 10), None);
+        // A double click opens the row it landed on.
+        assert_eq!(
+            row_to_open(RowEvent::DoubleClicked(3), Some(3), 10),
+            Some(3)
+        );
+        // Enter opens the selected row, and nothing without one.
+        assert_eq!(row_to_open(RowEvent::Enter, Some(4), 10), Some(4));
+        assert_eq!(row_to_open(RowEvent::Enter, None, 10), None);
+        // A row that is no longer there is not opened.
+        assert_eq!(row_to_open(RowEvent::Enter, Some(10), 10), None);
+        assert_eq!(row_to_open(RowEvent::DoubleClicked(12), None, 10), None);
+    }
+
+    #[test]
+    fn returning_from_the_detail_finds_the_opened_delivery_where_it_is_now() {
+        let rows = table(&[("Alfa", 1), ("Beta", 2), ("Gamma", 3)]);
+        let beta = rows[1].key.clone();
+        // The newest-first order shows Gamma, Beta, Alfa.
+        let query = Query::default();
+        assert_eq!(row_of(&rows, &visible(&rows, &query), &beta), Some(1));
+        // A filter that hides the Delivery leaves nothing to select.
+        let query = Query {
+            customer: "alf".into(),
+            ..Query::default()
+        };
+        assert_eq!(row_of(&rows, &visible(&rows, &query), &beta), None);
+        // Rows that moved while the detail was open: found at the new place.
+        let query = Query {
+            sort: Some((SortColumn::Customer, SortOrder::Descending)),
+            ..Query::default()
+        };
+        assert_eq!(row_of(&rows, &visible(&rows, &query), &beta), Some(1));
+        assert_eq!(
+            row_of(&rows, &visible(&rows, &query), &rows[0].key),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn rows_show_the_names_set_on_their_delivery() {
+        let mut rows = table(&[("Alfa", 1), ("Beta", 2)]);
+        let details = HashMap::from([(
+            rows[1].key.clone(),
+            DeliveryDetails {
+                responsible_staff: Some("Budi".into()),
+                courier: None,
+            },
+        )]);
+        add_details(&mut rows, &details);
+        assert_eq!(rows[0].responsible_staff, None);
+        assert_eq!(rows[1].responsible_staff.as_deref(), Some("Budi"));
+        assert_eq!(rows[1].courier, None);
+    }
+
+    #[test]
+    fn the_empty_table_says_why_it_is_empty() {
+        // Rows shown: no empty state.
+        assert_eq!(empty_kind(5, 2, false, false), None);
+        // The first scan is still running: the status line says so.
+        assert_eq!(empty_kind(0, 0, false, true), None);
+        // The scan failed (no folder, no settings): fix it in Settings.
+        assert_eq!(empty_kind(0, 0, true, false), Some(EmptyKind::ScanFailed));
+        // A scan that found nothing.
+        assert_eq!(
+            empty_kind(0, 0, false, false),
+            Some(EmptyKind::NoDeliveries)
+        );
+        // Rows exist but the filters hide them all.
+        assert_eq!(empty_kind(5, 0, false, false), Some(EmptyKind::NoMatch));
+        // A rescan over rows the filters hide still says so.
+        assert_eq!(empty_kind(5, 0, false, true), Some(EmptyKind::NoMatch));
     }
 
     #[test]

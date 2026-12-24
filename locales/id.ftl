@@ -413,3 +413,18 @@ supplier-detail-error = Kesalahan unggah terakhir
 supplier-detail-open-in-discord = Buka post pemasok di Discord
 supplier-detail-gone = Penerimaan ini sudah tidak ada di Folder Pemasok.
 supplier-not-uploaded = Belum ada di Discord
+
+## Tabel pengiriman: kolom, keadaan kosong, pintasan
+deliveries-column-staff = Penanggung jawab
+deliveries-column-courier = Kurir
+deliveries-empty-title = Belum ada pengiriman
+deliveries-empty-description = Letakkan foto di folder bukti, di dalam folder Pelanggan lalu folder tanggal (TTTT-BB-HH), kemudian pindai ulang.
+supplier-empty-title = Belum ada penerimaan barang
+supplier-empty-description = Letakkan foto di Folder Pemasok, di dalam folder pemasok lalu folder tanggal kedatangan (TTTT-BB-HH), kemudian pindai ulang.
+table-no-match-title = Tidak ada yang cocok
+table-clear-filters = Hapus saringan
+table-scan-failed-title = Folder tidak dapat dibaca
+table-open-settings = Buka Pengaturan
+supplier-not-configured-title = Arsip pemasok belum diatur
+table-shortcut-search = Cari
+table-shortcut-rescan = Pindai ulang

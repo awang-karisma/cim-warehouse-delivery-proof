@@ -453,3 +453,18 @@ supplier-detail-error = Last upload error
 supplier-detail-open-in-discord = Open the supplier post in Discord
 supplier-detail-gone = This receipt is no longer in the Supplier Folder.
 supplier-not-uploaded = Not in Discord yet
+
+## Deliveries table: columns, empty states, shortcuts
+deliveries-column-staff = Responsible staff
+deliveries-column-courier = Courier
+deliveries-empty-title = No deliveries yet
+deliveries-empty-description = Put photos in the Proof Folder, inside a Customer folder and then a date folder (YYYY-MM-DD), then scan again.
+supplier-empty-title = No supplier receipts yet
+supplier-empty-description = Put photos in the Supplier Folder, inside a supplier folder and then an arrival date folder (YYYY-MM-DD), then scan again.
+table-no-match-title = Nothing matches
+table-clear-filters = Clear filters
+table-scan-failed-title = The folder cannot be read
+table-open-settings = Open Settings
+supplier-not-configured-title = The supplier archive is not set up
+table-shortcut-search = Search
+table-shortcut-rescan = Scan again

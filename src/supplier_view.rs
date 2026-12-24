@@ -1,13 +1,16 @@
 use std::sync::Arc;
 
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, v_flex};
-use gpui_kit::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window};
+use gpui_kit::component::{Sizable, v_flex};
+use gpui_kit::{
+    AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Window,
+};
 use warehouse_delivery_proof::notice::Notice;
 use warehouse_delivery_proof::settings::{self, Settings};
 
-use crate::deliveries::table_view::DeliveriesView;
+use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage, empty_state};
 use crate::shell::Translate;
 use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
 
@@ -53,15 +56,22 @@ impl SupplierView {
     }
 }
 
+impl EventEmitter<OpenSettingsPage> for SupplierView {}
+
 impl Render for SupplierView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.configured {
             return v_flex()
                 .gap_3()
-                .child(
-                    Label::new(cx.t("supplier-not-configured"))
-                        .text_color(cx.theme().muted_foreground),
-                )
+                .child(empty_state(
+                    cx.t("supplier-not-configured-title"),
+                    cx.t("supplier-not-configured"),
+                    Button::new("supplier-open-settings")
+                        .primary()
+                        .small()
+                        .label(cx.t("table-open-settings"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettingsPage))),
+                ))
                 .into_any_element();
         }
         let upload = GroupBox::new()
