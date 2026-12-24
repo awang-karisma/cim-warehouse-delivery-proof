@@ -101,6 +101,7 @@ deliveries-shown = Showing { $shown } of { $total ->
 
 ## Unplaced photos and customer name warnings
 unplaced-heading = Unplaced photos
+attention-heading = Needs attention
 unplaced-empty = No unplaced photos found.
 unplaced-reason-root = This photo is directly in the proof folder; move it into a customer and delivery date folder.
 unplaced-reason-customer-folder = This photo is directly in a customer folder; move it into a delivery date folder.
@@ -208,6 +209,7 @@ setup-folder-picker = Choose the Proof Folder
 setup-no-folder = No Proof Folder selected
 setup-choose-folder = Choose Proof Folder
 setup-token-help = Paste the token for the Discord bot used by this app.
+setup-token-placeholder = Discord bot token
 setup-token-required = Enter a bot token first.
 setup-token-valid = The bot token is valid.
 setup-token-invalid = Discord rejected this bot token.

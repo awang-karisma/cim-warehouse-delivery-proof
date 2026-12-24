@@ -4,11 +4,18 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] Every key in `locales/en.ftl` has a real Indonesian text in `locales/id.ftl`; no English sentences are left there (research §1.8 lists the Supplier block)
-- [ ] The Supplier workspace is called "Penerimaan Barang", Attention Items "Perlu Perhatian" and Unplaced Photos "Foto yang belum ditempatkan", as in `GLOSSARY.md`
-- [ ] The bot token field's placeholder comes from the catalogs instead of being hard-coded English (`src/setup.rs`)
-- [ ] GPUI Kit dialogs and pickers the app opens get explicit Indonesian texts for their buttons and placeholders; the calendar's English month names are accepted
-- [ ] A test fails when a key exists in one catalog but not the other, or when an `id.ftl` value is identical to its English value (allow-list for names such as Discord)
+- [x] Every key in `locales/en.ftl` has a real Indonesian text in `locales/id.ftl`; no English sentences are left there (research §1.8 lists the Supplier block)
+- [x] The Supplier workspace is called "Penerimaan Barang", Attention Items "Perlu Perhatian" and Unplaced Photos "Foto yang belum ditempatkan", as in `GLOSSARY.md`
+- [x] The bot token field's placeholder comes from the catalogs instead of being hard-coded English (`src/setup.rs`)
+- [x] GPUI Kit dialogs and pickers the app opens get explicit Indonesian texts for their buttons and placeholders; the calendar's English month names are accepted
+- [x] A test fails when a key exists in one catalog but not the other, or when an `id.ftl` value is identical to its English value (allow-list for names such as Discord)
 - [ ] Checked in the real window in Indonesian at 1366 × 768 that no text is cut off
+
+## Comments
+
+- The Supplier block in `locales/id.ftl` is translated; "Penerimaan Barang", "Perlu Perhatian" (new key `attention-heading`, not used by a view yet) and "Foto yang belum ditempatkan" are in place. The bot token placeholder is the key `setup-token-placeholder`.
+- The app opens no GPUI Kit dialog today. The only dialog texts are the native folder pickers and the close-to-tray prompt, which already take their texts from the catalogs (`setup-folder-picker`, `supplier-folder-picker`, `intake-attention-ok`). The date filter's `placeholder` also comes from the catalogs. GPUI Kit has no `id` locale, so the calendar keeps its English month names (accepted). Whoever opens the first GPUI Kit dialog or picker passes its OK/Cancel and placeholder texts from new catalog keys.
+- `tests/catalogs.rs` checks that both catalogs have the same keys and that no `id.ftl` value equals its English value, except the keys in `SAME_IN_BOTH_LANGUAGES`.
+- Left for a person: the last box. A debug build with the `driver` feature panics at startup on Linux, inside `shell::tray::tooltip` -> `shell::uploads::any_running` (the `Uploader` entity is read while it is being updated), before any window opens, so nothing could be checked at 1366 x 768. The main window also needs a real token in the OS credential store. Check the Penerimaan Barang page and the Settings page in Indonesian on the office PC.

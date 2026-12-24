@@ -160,9 +160,10 @@ impl SetupView {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let token_placeholder = cx.t("setup-token-placeholder");
         let token = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Discord bot token")
+                .placeholder(token_placeholder)
                 .default_value(saved_token)
         });
         let server_id = cx.new(|cx| {
