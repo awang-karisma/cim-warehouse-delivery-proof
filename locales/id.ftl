@@ -232,6 +232,36 @@ intake-block-already-linked = Pelanggan yang sudah terhubung tidak dapat dibuat 
 intake-block-post-choice = Pilih Pos Pelanggan yang ada atau buat Pelanggan baru secara jelas.
 intake-block-post-changed = Pilihan Pos Pelanggan berubah; tinjau kembali.
 intake-session-busy = Sedang memproses Forum Bukti dan berkas lokal…
+intake-ready-to-scan = Siap memindai Folder Foto Masuk.
+intake-configure-folder-first = Pilih Folder Foto Masuk di atas untuk memulai.
+intake-step-review = Tinjau grup
+intake-step-resolve = Selesaikan peringatan
+intake-step-final = Tinjauan akhir
+intake-step-current = saat ini
+intake-step-complete = selesai
+intake-step-upcoming = berikutnya
+intake-confirming = Mengonfirmasi pengelompokan dan memindahkan foto…
+intake-final-reviewing = Memeriksa Post Pelanggan dan detail pengiriman…
+intake-session-results-heading = Hasil yang memerlukan perhatian
+intake-final-summary-heading = Tinjauan akhir
+intake-final-group = Grup { $number }
+intake-edit-heading = Ubah sesi ini
+intake-group-summary = Pelanggan: { $customer } · Tanggal: { $date } · Staf: { $staff }
+intake-group-customer = Pelanggan untuk grup ini
+intake-group-date = Tanggal pengiriman: { $date }
+intake-group-staff = Staf Penanggung Jawab: { $staff }
+intake-group-posts = Pilihan Post Pelanggan
+intake-group-photos = Foto dalam grup ini
+intake-unassigned = Belum ditetapkan
+intake-group-block-customer = Grup { $number }: pilih Pelanggan.
+intake-group-block-date = Grup { $number }: konfirmasi Tanggal Pengiriman.
+intake-group-block-failure = { $path }: { $detail }
+intake-blockers-heading = { $count ->
+    [one] 1 kendala
+   *[other] { $count } kendala
+    }
+intake-no-obvious-blockers = Tidak ada Pelanggan atau Tanggal Pengiriman yang kosong. Tinjauan akhir juga akan memeriksa Post Pelanggan.
+intake-no-blockers = Tidak ada kendala. Pengelompokan ini siap dikonfirmasi.
 intake-date-input = Tanggal Pengiriman (YYYY-MM-DD)
 intake-set-date = Konfirmasi atau ubah Tanggal Pengiriman
 intake-invalid-date = Masukkan tanggal yang valid dengan format YYYY-MM-DD.

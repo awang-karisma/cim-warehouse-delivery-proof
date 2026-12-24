@@ -1,6 +1,6 @@
 //! Attention state and notification-channel policy, independent of the window.
 use warehouse_delivery_proof::upload_engine::{
-    CustomerNameWarning, IdentityAttentionScan, IdentityWarning,
+    CustomerNameWarning, IdentityAttentionScan, IdentityProblem, IdentityWarning,
 };
 
 #[derive(Default)]
@@ -20,6 +20,7 @@ impl IdentityState {
         let new = scan
             .identity_warnings
             .iter()
+            .filter(|item| !matches!(item.problem, IdentityProblem::Renamed { kept: true, .. }))
             .any(|item| !self.identity.contains(item))
             || scan
                 .customer_name_warnings
@@ -37,7 +38,12 @@ impl IdentityState {
     }
 
     pub fn needs_attention(&self) -> bool {
-        self.error || !self.identity.is_empty() || !self.similar.is_empty()
+        self.error
+            || self
+                .identity
+                .iter()
+                .any(|item| !matches!(item.problem, IdentityProblem::Renamed { kept: true, .. }))
+            || !self.similar.is_empty()
     }
 }
 

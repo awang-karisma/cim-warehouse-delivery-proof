@@ -253,6 +253,36 @@ intake-block-already-linked = A linked Customer cannot be created as a new Custo
 intake-block-post-choice = Choose an existing Customer Post or explicitly create a new Customer.
 intake-block-post-changed = Customer Post candidates changed; review them again.
 intake-session-busy = Working with the Proof Forum and local files…
+intake-ready-to-scan = Ready to scan the Photo Intake Folder.
+intake-configure-folder-first = Choose a Photo Intake Folder above to begin.
+intake-step-review = Review groups
+intake-step-resolve = Resolve warnings
+intake-step-final = Final review
+intake-step-current = current
+intake-step-complete = complete
+intake-step-upcoming = next
+intake-confirming = Confirming the organization and moving photos…
+intake-final-reviewing = Checking Customer Posts and delivery details…
+intake-session-results-heading = Results that need your attention
+intake-final-summary-heading = Final review
+intake-final-group = Group { $number }
+intake-edit-heading = Edit this session
+intake-group-summary = Customer: { $customer } · Date: { $date } · Staff: { $staff }
+intake-group-customer = Customer for this group
+intake-group-date = Delivery date: { $date }
+intake-group-staff = Responsible Staff: { $staff }
+intake-group-posts = Customer Post options
+intake-group-photos = Photos in this group
+intake-unassigned = Not assigned
+intake-group-block-customer = Group { $number }: choose a Customer.
+intake-group-block-date = Group { $number }: confirm a Delivery Date.
+intake-group-block-failure = { $path }: { $detail }
+intake-blockers-heading = { $count ->
+    [one] 1 blocker
+   *[other] { $count } blockers
+    }
+intake-no-obvious-blockers = No missing Customer or Delivery Date. Final review will check Customer Posts too.
+intake-no-blockers = No blockers found. You can confirm this organization.
 intake-date-input = Delivery Date (YYYY-MM-DD)
 intake-set-date = Confirm or override Delivery Date
 intake-invalid-date = Enter a valid date in YYYY-MM-DD format.
