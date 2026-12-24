@@ -60,7 +60,12 @@ impl MainWindow {
         // Re-render as soon as the language changes.
         cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Shell>(|this, cx| {
-            if let Some(page) = cx.global_mut::<Shell>().requested_page.take() {
+            // Only borrow Shell mutably when a page is waiting: `global_mut`
+            // counts as a change to Shell and would wake this observer again,
+            // forever, before the window ever shows.
+            if cx.global::<Shell>().requested_page.is_some()
+                && let Some(page) = cx.global_mut::<Shell>().requested_page.take()
+            {
                 this.show(page, cx);
             }
             cx.notify();
