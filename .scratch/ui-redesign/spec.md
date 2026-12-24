@@ -91,7 +91,7 @@ The work is one spec in three phases:
   - (A) a group list beside the selected group's editor;
   - (B) today's single scrolling page, tidied.
 
-  Both use a "Pindahkan ke ▾" menu, split and merge. The maintainer looks at it and decides; the Photo Intake ticket is written after that. Thumbnails are real for every photo, HEIC included: made off the UI thread, downscaled, kept in memory and shown as they're ready.
+  Both use a "Pindahkan ke ▾" menu, split and merge. The maintainer chose (A); ticket 12 builds it. Thumbnails are real for every photo, HEIC included: made off the UI thread, downscaled, kept in memory and shown as they're ready.
 
 ## Testing Decisions
 
@@ -118,5 +118,5 @@ The work is one spec in three phases:
 
 ## Further Notes
 
-- **Phases.** Phase 1 is tickets 01–03, phase 2 is tickets 04–10, and phase 3 is ticket 11 (the prototype) and the Photo Intake ticket that follows it.
+- **Phases.** Phase 1 is tickets 01–03, phase 2 is tickets 04–10, and phase 3 is ticket 11 (the prototype) and ticket 12 (Photo Intake with layout A).
 - **ADR.** No ADR was written. None of these decisions is hard to reverse.
