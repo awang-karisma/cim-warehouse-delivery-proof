@@ -2,6 +2,7 @@
 //! All Discord access sits behind the [`proof_forum::ProofForum`] port (ADR 0001).
 
 pub mod activity_log;
+pub mod auto_upload;
 pub mod clock;
 pub mod credentials;
 mod customer_identity;

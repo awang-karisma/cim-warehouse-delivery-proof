@@ -8177,6 +8177,7 @@ dependencies = [
  "keyring",
  "libheif-rs",
  "log",
+ "notify",
  "notify-rust",
  "rusqlite",
  "same-file",

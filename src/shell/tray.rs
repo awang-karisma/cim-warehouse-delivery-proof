@@ -74,7 +74,18 @@ pub fn retranslate(cx: &mut App) {
     }
 }
 
-/// The app's name or the attention states requiring staff action.
+/// Idle, uploading or stopped by a problem: the tooltip when nothing else
+/// needs staff.
+fn status(problem: Option<&str>, uploading: bool) -> Message {
+    let message = match (problem, uploading) {
+        (Some(problem), _) => Message::new("tray-tooltip-problem").arg("problem", problem),
+        (None, true) => Message::new("tray-tooltip-uploading"),
+        (None, false) => Message::new("tray-tooltip-idle"),
+    };
+    message.arg("app", DISPLAY_NAME)
+}
+
+/// The upload status, or the attention states requiring staff action.
 fn tooltip(cx: &App) -> String {
     let shell = cx.global::<super::Shell>();
     let problem = super::upload_problem(cx);
@@ -85,29 +96,20 @@ fn tooltip(cx: &App) -> String {
     if shell.identity_attention {
         parts.push(cx.t("tray-identity-attention"));
     }
-    if let Some(problem) = problem {
-        if parts.is_empty() {
-            return fit_tooltip(
-                &cx.message(
-                    &Message::new("tray-tooltip-problem")
-                        .arg("app", DISPLAY_NAME)
-                        .arg("problem", problem.as_ref()),
-                ),
-            );
-        }
+    if parts.is_empty() {
+        let uploading = super::uploads::any_running(cx);
+        return fit_tooltip(&cx.message(&status(problem.as_deref(), uploading)));
+    }
+    if problem.is_some() {
         parts.push(cx.t("tray-uploads-stopped"));
     }
-    if parts.is_empty() {
-        DISPLAY_NAME.to_owned()
-    } else {
-        fit_tooltip(
-            &parts
-                .iter()
-                .map(|part| part.as_ref())
-                .collect::<Vec<&str>>()
-                .join(" — "),
-        )
-    }
+    fit_tooltip(
+        &parts
+            .iter()
+            .map(|part| part.as_ref())
+            .collect::<Vec<&str>>()
+            .join(" — "),
+    )
 }
 
 /// Windows shows at most 127 UTF-16 units of a tray tooltip (and `tray-icon`
@@ -199,7 +201,21 @@ fn distance_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::fit_tooltip;
+    use super::{DISPLAY_NAME, Message, fit_tooltip, status};
+
+    #[test]
+    fn the_status_is_idle_uploading_or_the_problem() {
+        let app = |message: Message| message.arg("app", DISPLAY_NAME);
+        assert_eq!(status(None, false), app(Message::new("tray-tooltip-idle")));
+        assert_eq!(
+            status(None, true),
+            app(Message::new("tray-tooltip-uploading"))
+        );
+        assert_eq!(
+            status(Some("Token rejected"), true),
+            app(Message::new("tray-tooltip-problem").arg("problem", "Token rejected"))
+        );
+    }
 
     #[test]
     fn a_short_tooltip_is_kept() {

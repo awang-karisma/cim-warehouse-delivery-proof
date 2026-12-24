@@ -35,7 +35,7 @@ impl SupplierView {
             settings::supplier_upload_engine()?
                 .ok_or_else(|| Notice::new("supplier-not-configured").into())
         });
-        let upload_now = cx.new(|_| UploadNowView::new_supplier(make_engine.clone()));
+        let upload_now = cx.new(|cx| UploadNowView::new(crate::shell::UploadKind::Supplier, cx));
         let deliveries = cx.new(|cx| DeliveriesView::new_supplier(make_engine, window, cx));
         cx.subscribe(&upload_now, |this, _, event: &UploadPassFinished, cx| {
             if let Some(deliveries) = &this.deliveries {

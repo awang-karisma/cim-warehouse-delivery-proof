@@ -11,6 +11,10 @@ tray-quit = Keluar
 # Tooltip selama unggahan dihentikan oleh masalah yang harus diperbaiki staf.
 tray-tooltip-problem = { $app }: unggahan berhenti. { $problem }
 tray-uploads-stopped = Unggahan berhenti
+# Tooltip saat tidak ada unggahan dan tidak ada yang perlu ditangani staf.
+tray-tooltip-idle = { $app }: siaga, menunggu foto baru
+# Tooltip selama unggahan berjalan.
+tray-tooltip-uploading = { $app }: mengunggah foto…
 
 ## Main window
 window-close-hint = Menutup jendela ini tidak menghentikan { $app }; aplikasi tetap berjalan di tray. Pilih "{ tray-quit }" di menu tray untuk keluar.
@@ -30,6 +34,8 @@ error-preferences-save = Pilihan bahasa tidak dapat disimpan: { $detail }
 upload-heading = Unggah
 upload-now-button = Unggah sekarang
 upload-now-running = Mengunggah…
+# Selama unggahan: foto yang sudah terunggah dari yang tertunda, dan Pengiriman yang sedang diunggah.
+upload-progress = Mengunggah { $done } dari { $total } foto: { $name }, { $date }
 # Tampil di atas jendela sampai unggahan berhasil lagi.
 upload-stopped = Unggahan berhenti sampai masalah ini diperbaiki: { $problem }
 upload-result-nothing-pending = Tidak ada yang perlu diunggah: semua foto sudah ada di Discord.
@@ -335,6 +341,7 @@ supplier-receipts-heading = Supplier Receipts
 supplier-upload-heading = Supplier upload
 supplier-upload-button = Upload supplier receipts
 supplier-upload-running = Uploading supplier receipts…
+supplier-upload-progress = Mengunggah tanda terima supplier: { $done } dari { $total } foto: { $name }, { $date }
 supplier-not-configured = Supplier receipts are not configured. Set a Supplier Folder and a distinct Supplier Proof Forum in Settings.
 supplier-settings-help = Optional supplier archive
 supplier-folder-picker = Choose the Supplier Folder

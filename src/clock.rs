@@ -1,4 +1,8 @@
-//! "Today" in the company's timezone, behind a trait so tests can fix it.
+//! "Today" in the company's timezone and elapsed time, behind traits so
+//! tests can fix them.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -39,5 +43,41 @@ pub struct FixedClock(pub Date);
 impl Clock for FixedClock {
     fn today(&self) -> Date {
         self.0
+    }
+}
+
+/// Elapsed time for timers and quiet periods, behind a trait so tests can
+/// move it by hand.
+pub trait Stopwatch: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+/// The real monotonic clock.
+pub struct SystemStopwatch;
+
+impl Stopwatch for SystemStopwatch {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// A stopwatch that only moves when a test calls [`ManualStopwatch::advance`].
+pub struct ManualStopwatch(Mutex<Instant>);
+
+impl Default for ManualStopwatch {
+    fn default() -> Self {
+        Self(Mutex::new(Instant::now()))
+    }
+}
+
+impl ManualStopwatch {
+    pub fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) += by;
+    }
+}
+
+impl Stopwatch for ManualStopwatch {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

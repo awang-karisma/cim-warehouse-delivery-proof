@@ -8,6 +8,9 @@
 mod attention;
 pub(crate) mod main_window;
 mod tray;
+mod uploads;
+
+pub(crate) use uploads::{UploadKind, Uploader, uploader};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -48,7 +51,7 @@ pub fn run(options: Options) {
                 opening: false,
                 preferences_path,
                 last_error: None,
-                upload_problem: None,
+                upload_problems: Default::default(),
                 organizer_attention: false,
                 identity_attention: false,
                 identity_state: attention::IdentityState::default(),
@@ -67,6 +70,7 @@ pub fn run(options: Options) {
             .detach();
 
             tray::start(cx);
+            uploads::start(cx);
             refresh_attention(options.start_hidden, cx);
             cx.spawn(async move |cx| {
                 loop {
@@ -98,10 +102,10 @@ struct Shell {
     preferences_path: Option<PathBuf>,
     /// The last error to show in the window, e.g. the language choice not saving.
     last_error: Option<Message>,
-    /// Why uploads stopped, when staff must fix it (a rejected token, a
-    /// missing permission, a deleted Proof Forum…). Shown in the window and
-    /// the tray tooltip until a pass succeeds.
-    upload_problem: Option<Notice>,
+    /// Why uploads stopped, per archive, when staff must fix it (a rejected
+    /// token, a missing permission, a deleted Proof Forum…). Shown in the
+    /// window and the tray tooltip until a pass of that archive succeeds.
+    upload_problems: uploads::UploadProblems,
     organizer_attention: bool,
     identity_attention: bool,
     identity_state: attention::IdentityState,
@@ -160,16 +164,21 @@ pub fn set_language(language: Language, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Records why uploads stopped (`None` once a pass succeeds) and updates the
-/// window and tray tooltip.
-pub fn set_upload_problem(problem: Option<Notice>, cx: &mut App) {
-    let shell = cx.global_mut::<Shell>();
-    if shell.upload_problem == problem {
+/// Records why uploads of one archive stopped (`None` once a pass succeeds)
+/// and updates the window and tray tooltip.
+fn set_upload_problem(kind: UploadKind, problem: Option<Notice>, cx: &mut App) {
+    let slot = &mut cx.global_mut::<Shell>().upload_problems[kind.index()];
+    if *slot == problem {
         return;
     }
-    shell.upload_problem = problem;
+    *slot = problem;
     tray::retranslate(cx);
     cx.refresh_windows();
+}
+
+/// Updates the tray tooltip, e.g. as a pass starts or ends.
+fn refresh_tray(cx: &mut App) {
+    tray::retranslate(cx);
 }
 
 pub(crate) fn set_organizer_attention(attention: bool, cx: &mut App) {
@@ -318,7 +327,10 @@ fn send_attention(message: String, cx: &mut App) {
 
 /// The problem that stopped uploads, translated, for the window and tray.
 fn upload_problem(cx: &App) -> Option<SharedString> {
-    let problem = cx.global::<Shell>().upload_problem.as_ref()?;
+    let problems = &cx.global::<Shell>().upload_problems;
+    let problem = UploadKind::ALL
+        .iter()
+        .find_map(|kind| problems[kind.index()].as_ref())?;
     Some(cx.message(&Message::from(problem)))
 }
 

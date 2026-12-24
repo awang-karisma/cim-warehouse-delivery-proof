@@ -78,6 +78,15 @@ uploaded is recorded in the app's SQLite database,
 `warehouse-delivery-proof.sqlite3` in the app's data folder, so nothing goes
 up twice.
 
+Uploads also run on their own: the app watches the Proof Folder (and the
+Supplier Folder, separately) and starts a pass a few seconds after photos are
+added or moved, rescans every five minutes in case the watcher missed
+something, and uploads a photo only once its size and modification time have
+stayed the same for five seconds, so a half-copied file never goes up. One pass
+runs at a time per archive; changes and "Upload now" clicks during a pass add a
+single follow-up pass. The window shows the pass's progress and the tray
+tooltip says whether the app is idle, uploading, or stopped by a problem.
+
 A photo counts as uploaded only once Discord has confirmed its message; when a
 pass fails partway, every photo not yet confirmed stays Pending and the next
 pass picks it up. The Discord adapter waits out rate limits and retries network

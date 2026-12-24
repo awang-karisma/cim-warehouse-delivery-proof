@@ -12,6 +12,8 @@ jiff = { version = "1.1", features = ["serde"] }
 keyring = "=4.2.0"
 log = "0.4"
 notify-rust = "4.19.0"
+# Watches the Proof Folders for new photos: pure Rust (inotify, ReadDirectoryChangesW).
+notify = "9.0.0"
 # Pinned exactly (see .scratch/delivery-proof/prototype-tray-heic-findings.md). Native
 # libheif comes from the system package on Linux and from vcpkg DLLs on Windows. `v1_17`
 # instead of the default `latest` (1.23) so Ubuntu's older libheif-dev links too.

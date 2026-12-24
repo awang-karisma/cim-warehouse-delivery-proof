@@ -11,6 +11,10 @@ tray-quit = Quit
 # Tooltip while uploads are stopped by a problem staff must fix.
 tray-tooltip-problem = { $app }: uploads stopped. { $problem }
 tray-uploads-stopped = Uploads stopped
+# Tooltip while nothing is uploading and nothing needs staff.
+tray-tooltip-idle = { $app }: idle, watching for new photos
+# Tooltip during an upload pass.
+tray-tooltip-uploading = { $app }: uploading photos…
 
 ## Main window
 window-close-hint = Closing this window doesn't stop { $app }; it keeps running in the tray. Choose "{ tray-quit }" in the tray menu to exit.
@@ -30,6 +34,11 @@ error-preferences-save = The language choice could not be saved: { $detail }
 upload-heading = Upload
 upload-now-button = Upload now
 upload-now-running = Uploading…
+# During a pass: photos uploaded of those found pending, and the Delivery being uploaded.
+upload-progress = Uploading { $done } of { $total ->
+    [one] { $total } photo
+   *[other] { $total } photos
+}: { $name }, { $date }
 # Shown at the top of the window until a pass succeeds again.
 upload-stopped = Uploads have stopped until this is fixed: { $problem }
 upload-result-nothing-pending = Nothing to upload: every photo is already in Discord.
@@ -369,6 +378,10 @@ supplier-receipts-heading = Supplier Receipts
 supplier-upload-heading = Supplier upload
 supplier-upload-button = Upload supplier receipts
 supplier-upload-running = Uploading supplier receipts…
+supplier-upload-progress = Uploading supplier receipts: { $done } of { $total ->
+    [one] { $total } photo
+   *[other] { $total } photos
+}: { $name }, { $date }
 supplier-not-configured = Supplier receipts are not configured. Set a Supplier Folder and a distinct Supplier Proof Forum in Settings.
 supplier-settings-help = Optional supplier archive
 supplier-folder-picker = Choose the Supplier Folder

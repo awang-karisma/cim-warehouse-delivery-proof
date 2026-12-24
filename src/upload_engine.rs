@@ -140,6 +140,32 @@ impl UploadPassReport {
     }
 }
 
+/// How far an upload pass has got: photos uploaded of the photos it found
+/// pending, and the Delivery it is uploading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadProgress {
+    pub done: usize,
+    pub total: usize,
+    pub delivery: Option<DeliveryKey>,
+}
+
+/// Lets automatic uploads hold back photos still being copied and follow a
+/// pass's progress.
+pub trait PassObserver {
+    /// Whether `photo` has finished copying and may be uploaded.
+    fn is_settled(&mut self, _photo: &Path) -> bool {
+        true
+    }
+
+    /// Called as each Delivery starts uploading and once it is done.
+    fn progress(&mut self, _progress: &UploadProgress) {}
+}
+
+/// "Upload now" without automatic uploads: every photo is taken as settled.
+struct EveryPhotoSettled;
+
+impl PassObserver for EveryPhotoSettled {}
+
 /// The current picture of the Proof Folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofFolderScan {
@@ -241,6 +267,12 @@ impl UploadEngine {
             namespace,
             pass: Mutex::new(()),
         }
+    }
+
+    /// The folder this engine uploads from: the Proof Folder, or the
+    /// Supplier folder for the Supplier engine.
+    pub fn proof_folder(&self) -> &Path {
+        &self.proof_folder
     }
 
     /// Current Deliveries and Unplaced Photos. Touches nothing in Discord.
@@ -361,11 +393,22 @@ impl UploadEngine {
     /// the pass, naming the Delivery it was uploading. The pass, its uploads
     /// and its outcome are written to the log.
     pub fn upload_pass(&self) -> Result<UploadPassReport, EngineError> {
+        self.upload_pass_observed(&mut EveryPhotoSettled)
+    }
+
+    /// [`upload_pass`](Self::upload_pass) that uploads only the photos
+    /// `observer` says are settled, and tells it the pass's progress.
+    pub fn upload_pass_observed(
+        &self,
+        observer: &mut dyn PassObserver,
+    ) -> Result<UploadPassReport, EngineError> {
         let mut current = None;
-        let result = self.run_pass(&mut current).map_err(|error| EngineError {
-            delivery: current,
-            ..error
-        });
+        let result = self
+            .run_pass(&mut current, observer)
+            .map_err(|error| EngineError {
+                delivery: current,
+                ..error
+            });
         match &result {
             Ok(report) => log::info!(
                 "upload pass finished: {} from {}",
@@ -379,7 +422,11 @@ impl UploadEngine {
     }
 
     /// The upload pass; keeps `current` on the Delivery being uploaded.
-    fn run_pass(&self, current: &mut Option<DeliveryKey>) -> Result<UploadPassReport, EngineError> {
+    fn run_pass(
+        &self,
+        current: &mut Option<DeliveryKey>,
+        observer: &mut dyn PassObserver,
+    ) -> Result<UploadPassReport, EngineError> {
         let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
         log::info!("upload pass started");
         let mut ledger = self.open_ledger()?;
@@ -400,11 +447,13 @@ impl UploadEngine {
             deliveries: 0,
             photo_errors: Vec::new(),
         };
-        for folder in folder_scan.deliveries {
+        let mut pending_deliveries = Vec::new();
+        for mut folder in folder_scan.deliveries {
             *current = Some(DeliveryKey {
                 customer: folder.customer.clone(),
                 delivery_date: folder.delivery_date,
             });
+            folder.photos.retain(|photo| observer.is_settled(photo));
             let mut pending: Vec<HashedPhoto> = Vec::new();
             for photo in hash_photos(&folder)? {
                 let already_pending = pending.iter().any(|p| p.content_hash == photo.content_hash);
@@ -421,9 +470,21 @@ impl UploadEngine {
                     pending.push(photo);
                 }
             }
-            if pending.is_empty() {
-                continue;
+            if !pending.is_empty() {
+                pending_deliveries.push((folder, pending));
             }
+        }
+        let total = pending_deliveries.iter().map(|(_, p)| p.len()).sum();
+        for (folder, pending) in pending_deliveries {
+            *current = Some(DeliveryKey {
+                customer: folder.customer.clone(),
+                delivery_date: folder.delivery_date,
+            });
+            observer.progress(&UploadProgress {
+                done: report.uploaded_photos,
+                total,
+                delivery: current.clone(),
+            });
             let label = indonesian_date::format(folder.delivery_date);
             let mut post: Option<CustomerPostId> = None;
             let mut uploaded_any = false;
@@ -467,6 +528,11 @@ impl UploadEngine {
                     )?;
                     uploaded_any = true;
                     batch_bytes = 0;
+                    observer.progress(&UploadProgress {
+                        done: report.uploaded_photos,
+                        total,
+                        delivery: current.clone(),
+                    });
                 }
                 batch_bytes += size;
                 batch.push((photo, attachment));
@@ -486,6 +552,11 @@ impl UploadEngine {
             if uploaded_any {
                 report.deliveries += 1;
             }
+            observer.progress(&UploadProgress {
+                done: report.uploaded_photos,
+                total,
+                delivery: current.clone(),
+            });
         }
         Ok(report)
     }

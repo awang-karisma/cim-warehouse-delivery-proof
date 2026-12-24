@@ -66,7 +66,7 @@ impl MainWindow {
         cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Shell>(|_, cx| cx.notify()).detach();
         let make_engine: MakeEngine = Arc::new(warehouse_delivery_proof::settings::upload_engine);
-        let upload_now = cx.new(|_| UploadNowView::new(make_engine.clone()));
+        let upload_now = cx.new(|cx| UploadNowView::new(super::UploadKind::Customer, cx));
         let deliveries = cx.new(|cx| DeliveriesView::new(make_engine, window, cx));
         // The table rescans after every pass.
         cx.subscribe(&upload_now, |this, _, event: &UploadPassFinished, cx| {
