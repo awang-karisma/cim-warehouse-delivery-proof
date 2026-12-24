@@ -12,3 +12,7 @@
 - [ ] The name pickers offer previously used names
 - [ ] Engine tests against the fake cover setting the names before upload, after upload, clearing them, and a Delivery split across several messages
 - [ ] Every new piece of UI text exists in both the Indonesian and English catalogs
+
+## Comments
+
+- Partly prepared by the Photo Intake Organizer: migration `0003_delivery_staff.sql` stores Responsible Staff per Customer and Delivery Date in the app database (`UploadLedger::delivery_staff` and `set_delivery_staff` in `src/upload_ledger.rs`), and an Organization Session writes it on confirmation. Nothing reads it for message labels yet; there's no Courier, no detail-view editor and no name picker. Reuse that table and add Courier in a new migration rather than starting a second store.

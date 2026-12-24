@@ -13,3 +13,7 @@
 - [ ] The tray tooltip shows idle, uploading or problem, and updates as the state changes
 - [ ] Engine tests cover settle detection and single-pass behaviour with a controllable clock
 - [ ] Every new piece of UI text exists in both the Indonesian and English catalogs
+
+## Comments
+
+- Not started. What's there now: the tray tooltip already shows a problem state (ticket 08, `tray-tooltip-problem`) but not idle or uploading. The 5-minute timer in `src/shell/mod.rs` only refreshes attention (`refresh_attention`) and never runs an upload pass. `UploadNowView` emits `UploadPassFinished`, which both the Deliveries table and the Supplier Receipts workspace listen to; automatic passes should emit it too, for the Supplier engine as well as the Customer one.

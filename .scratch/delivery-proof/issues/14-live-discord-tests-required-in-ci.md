@@ -2,7 +2,7 @@
 
 **What to build:** The live Discord tests (the Proof Forum port tests from 03 and the live setup and end-to-end tests) run in CI against the dedicated test server. They are required on pushes to `dev` and `main`, so a release can't ship with a broken Discord integration, and skip on pull requests. A test-only cleanup step keeps the test server tidy.
 
-**Blocked by:** 03, 09
+**Blocked by:** 03, 09, 11, 13 (the live end-to-end test sets Responsible Staff, then verifies and frees space)
 
 **Status:** ready-for-agent
 
@@ -19,3 +19,9 @@
 - [ ] A test-only cleanup step, outside the app and its port, deletes test-prefixed Customer Posts older than a few days when the bot has Manage Threads, and is skipped otherwise
 - [ ] Tokens never appear in logs or test output
 - [ ] The README documents the secret names and how to prepare the test server
+
+## Comments
+
+- Human prerequisite: the test-only bot and the test server are ready (`BUKTI_KIRIM_TEST_*` in `.env`, README "Live Discord tests"). Still to do: adding the three values as GitHub Actions secrets.
+- `.github/workflows/release.yml` doesn't run the live tests yet; locally, `tests/proof_forum_contract.rs` and `tests/setup_contract.rs` skip without the variables. The README documents the variable names, not the secret names or how to prepare the server.
+- The CI wiring and cleanup step could land before 11 and 13; the end-to-end test can't.
