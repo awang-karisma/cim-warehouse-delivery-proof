@@ -1,6 +1,4 @@
-//! The main window: "Upload now", the Deliveries table, language switch and
-//! About. Later tickets add their views as further sections in
-//! [`MainWindow::render`].
+//! The warehouse workbench: Deliveries, Photo Intake, and Settings.
 
 use std::sync::Arc;
 
@@ -14,17 +12,40 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use warehouse_delivery_proof::settings::Settings;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Workspace {
+    Deliveries,
+    PhotoIntake,
+    Settings,
+}
+
+impl Workspace {
+    const ALL: [Self; 3] = [Self::Deliveries, Self::PhotoIntake, Self::Settings];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Deliveries => "workspace-deliveries",
+            Self::PhotoIntake => "workspace-photo-intake",
+            Self::Settings => "workspace-settings",
+        }
+    }
+}
 
 pub struct OpenSettings;
 
 impl EventEmitter<OpenSettings> for MainWindow {}
 pub(crate) struct MainWindow {
+    workspace: Workspace,
+    workspace_scroll: [ScrollHandle; Workspace::ALL.len()],
     upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
     photo_organizer: Entity<PhotoOrganizerView>,
@@ -46,10 +67,47 @@ impl MainWindow {
         })
         .detach();
         Self {
+            workspace: Workspace::Deliveries,
+            workspace_scroll: Workspace::ALL.map(|_| ScrollHandle::new()),
             upload_now,
             deliveries,
             photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
         }
+    }
+
+    fn navigation(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("workspace-navigation")
+            .underline()
+            .menu(window.viewport_size().width < px(320.))
+            .selected_index(self.workspace as usize)
+            .w_full()
+            .flex_shrink_0()
+            .px_2()
+            .children(Workspace::ALL.map(|workspace| {
+                Tab::new()
+                    .label(cx.t(workspace.key()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.workspace != workspace {
+                            this.workspace = workspace;
+                            cx.notify();
+                        }
+                    }))
+            }))
+    }
+
+    fn deliveries_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_4()
+            .child(self.upload_section(cx))
+            .child(self.deliveries_section(cx))
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_4()
+            .child(self.start_on_boot_section(cx))
+            .child(self.language_section(cx))
+            .child(self.about_section(cx))
     }
 
     fn deliveries_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -60,6 +118,9 @@ impl MainWindow {
 
     fn upload_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         GroupBox::new()
+            .pb_4()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .title(Label::new(cx.t("upload-heading")))
             .child(self.upload_now.clone())
     }
@@ -74,8 +135,11 @@ impl MainWindow {
                 .on_click(move |_, _, cx| super::set_language(language, cx))
         });
         GroupBox::new()
+            .pt_4()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .title(Label::new(cx.t("language-heading")))
-            .child(h_flex().gap_2().children(buttons))
+            .child(h_flex().flex_wrap().gap_2().children(buttons))
     }
 
     fn start_on_boot_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -85,25 +149,30 @@ impl MainWindow {
         GroupBox::new()
             .title(Label::new(cx.t("settings-heading")))
             .child(
-                Button::new("start-on-boot-toggle")
-                    .label(if enabled {
-                        cx.t("settings-start-enabled")
-                    } else {
-                        cx.t("settings-start-disabled")
-                    })
-                    .outline()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        if let Err(error) = toggle_start_on_boot() {
-                            log::error!("could not change start-on-boot: {error}");
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("edit-settings")
-                    .label(cx.t("settings-edit"))
-                    .outline()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("edit-settings")
+                            .label(cx.t("settings-edit"))
+                            .outline()
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
+                    )
+                    .child(
+                        Button::new("start-on-boot-toggle")
+                            .label(if enabled {
+                                cx.t("settings-start-enabled")
+                            } else {
+                                cx.t("settings-start-disabled")
+                            })
+                            .outline()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                if let Err(error) = toggle_start_on_boot() {
+                                    log::error!("could not change start-on-boot: {error}");
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -114,12 +183,14 @@ impl MainWindow {
             BUILD_DATE.into()
         };
         GroupBox::new()
+            .pt_4()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .title(Label::new(cx.t("about-heading")))
             .child(
-                DescriptionList::horizontal()
+                DescriptionList::vertical()
                     .columns(1)
                     .bordered(false)
-                    .label_width(px(140.))
                     .item(cx.t("about-version"), VERSION, 1)
                     .item(cx.t("about-commit"), COMMIT, 1)
                     .item(cx.t("about-build-date"), build_date, 1),
@@ -136,29 +207,70 @@ fn toggle_start_on_boot() -> Result<(), String> {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = cx.global::<Shell>().last_error.clone();
         let upload_problem = super::upload_problem(cx).map(|problem| {
             cx.message(&Message::new("upload-stopped").arg("problem", problem.as_ref()))
         });
         let hint = cx.message(&Message::new("window-close-hint").arg("app", DISPLAY_NAME));
+        let page = match self.workspace {
+            Workspace::Deliveries => self.deliveries_page(cx).into_any_element(),
+            Workspace::PhotoIntake => self.photo_organizer.clone().into_any_element(),
+            Workspace::Settings => self.settings_page(cx).into_any_element(),
+        };
+        let scroll = &self.workspace_scroll[self.workspace as usize];
+        // The viewport scrolls its direct child; give the existing filter row room.
+        let min_width = if self.workspace == Workspace::Deliveries {
+            px(480.)
+        } else {
+            px(0.)
+        };
         v_flex()
             .id("main-window")
             .size_full()
-            .overflow_y_scroll()
-            .p_4()
-            .gap_4()
+            .min_w_0()
+            .min_h_0()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(div().text_xl().child(DISPLAY_NAME))
-            .child(Label::new(hint).text_color(cx.theme().muted_foreground))
-            .children(error.map(|e| Label::new(cx.message(&e)).text_color(cx.theme().danger)))
-            .children(upload_problem.map(|p| Label::new(p).text_color(cx.theme().danger)))
-            .child(self.upload_section(cx))
-            .child(self.deliveries_section(cx))
-            .child(self.photo_organizer.clone())
-            .child(self.language_section(cx))
-            .child(self.start_on_boot_section(cx))
-            .child(self.about_section(cx))
+            .child(self.navigation(window, cx))
+            .child(
+                div()
+                    .id(self.workspace.key())
+                    .w_full()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w(min_width)
+                            .gap_4()
+                            .p_4()
+                            .children(
+                                error.map(|e| {
+                                    Label::new(cx.message(&e)).text_color(cx.theme().danger)
+                                }),
+                            )
+                            .children(
+                                upload_problem.map(|p| Label::new(p).text_color(cx.theme().danger)),
+                            )
+                            .child(page),
+                    )
+                    .scrollbar(scroll, ScrollbarAxis::Both),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .px_4()
+                    .py_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint),
+            )
     }
 }

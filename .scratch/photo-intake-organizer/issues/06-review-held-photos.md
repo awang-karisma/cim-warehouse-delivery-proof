@@ -4,7 +4,7 @@
 
 **Blocked by:** 05: Duplicate and unresolved-photo handling.
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] Review Held Photos is separate from the normal new-dump Organization Session view.
 - [ ] The menu lists held photos and their reasons.
@@ -16,4 +16,4 @@
 ## Comments
 
 - `OrganizationSession::from_held` and `tests/photo_organizer.rs` cover subset selection, resume, confirmation, cancellation, and re-holding. Held photos stay in the Photo Holding Folder until confirmation.
-- Deferred to the UI redesign: give Review Held Photos a separate view, list each photo with its hold reason, and verify that selected photos start a new session without appearing in the normal intake view. UI tests are deferred until then.
+- Photo Intake now has a separate Held Photos view that lists hold reasons. Verify on the office desktop that selected photos start a new session and are absent from normal intake scans.

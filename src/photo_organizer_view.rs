@@ -323,6 +323,12 @@ impl PhotoOrganizerView {
         let busy =
             self.busy || self.scanning || self.picking || matches!(&self.review, Some(Ok(_)));
         let mut section = v_flex().gap_2().child(Label::new(cx.t("intake-held-menu")));
+        if self.held_notices.is_empty() {
+            if self.folder_error.is_none() {
+                section = section.child(Label::new(cx.t("intake-held-empty")));
+            }
+            return section;
+        }
         for (index, held) in self.held_notices.iter().enumerate() {
             let path = held.path.clone();
             let selected = self.held_selection.contains(&path);
@@ -377,6 +383,7 @@ impl PhotoOrganizerView {
                                     view.folder_error = None;
                                     view.error = None;
                                     view.held_selection.clear();
+                                    view.held_menu = false;
                                     view.save_draft();
                                 }
                                 Err(error) => view.error = Some(error),
@@ -593,217 +600,68 @@ impl PhotoOrganizerView {
                 .text_color(cx.theme().danger),
             );
         }
-        section = section
-            .child(Label::new(cx.t("intake-customer-input")))
-            .child(Input::new(customer).small())
-            .child(
-                Button::new("intake-check-customer")
-                    .label(cx.t("intake-check-customer"))
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        let Some(Ok(session)) = view.review.take() else {
-                            return;
-                        };
-                        let checked = view
-                            .customer_input
-                            .as_ref()
-                            .map(|input| input.read(cx).value().to_string())
-                            .unwrap_or_default();
-                        view.busy = true;
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            let (session, result) = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    let mut session = session;
-                                    let result = (|| {
-                                        let settings = Settings::load(&settings_path())
-                                            .map_err(|e| e.to_string())?;
-                                        let forum = organizer_forum(&settings)?;
-                                        session.refresh_catalog(&settings, &forum)
-                                    })();
-                                    (session, result)
-                                })
-                                .await;
-                            this.update(cx, |view, cx| {
-                                view.busy = false;
-                                match result {
-                                    Ok(()) => {
-                                        view.review = Some(Ok(session));
-                                        view.checked_customer = checked;
-                                        view.error = None;
-                                    }
-                                    Err(error) => {
-                                        view.review = Some(Ok(session));
-                                        view.error = Some(error);
-                                        view.checked_customer.clear();
-                                    }
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        })
-                        .detach();
-                    })),
-            )
-            .child(Label::new(cx.t("intake-date-input")))
-            .child(Input::new(date).small())
-            .child(Label::new(cx.t("intake-staff-input")))
-            .child(Input::new(staff).small())
-            .child(
-                Button::new("intake-session-staff")
-                    .label(cx.t("intake-session-staff"))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        let value = view
-                            .staff_input
-                            .as_ref()
-                            .unwrap()
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .to_owned();
-                        if let Some(Ok(session)) = &mut view.review {
-                            session.set_session_staff((!value.is_empty()).then_some(value));
-                        }
-                        view.error = None;
-                        view.save_draft();
-                        view.final_review = false;
-                        cx.notify();
-                    })),
-            );
-        let name = &self.checked_customer;
-        for (index, group) in session.groups.iter().enumerate() {
-            let summary = format!(
-                "{}: {} / {} / {}",
-                index + 1,
-                group.customer.as_deref().unwrap_or("—"),
-                group.date.map_or_else(|| "—".into(), |d| d.to_string()),
-                group
-                    .staff_override
-                    .as_deref()
-                    .or(session.session_staff.as_deref())
-                    .unwrap_or("—")
-            );
-            let mut row = v_flex().gap_1().child(Label::new(summary));
-            row = row.child(
-                Button::new(("intake-hold-group", index))
-                    .small()
-                    .label(cx.t("intake-hold-group"))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(Ok(session)) = &mut view.review {
-                            view.error = session.hold_group(index).err();
-                        }
-                        view.save_draft();
-                        view.final_review = false;
-                        cx.notify();
-                    })),
-            );
-            for (candidate_index, candidate) in session.customers.iter().enumerate() {
-                let candidate = candidate.clone();
-                row = row.child(
-                    Button::new((
-                        "intake-select-customer",
-                        index * session.customers.len() + candidate_index,
-                    ))
-                    .small()
-                    .label(candidate.clone())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(Ok(session)) = &mut view.review {
-                            view.error = session.select_customer(index, &candidate).err();
-                        }
-                        view.save_draft();
-                        view.final_review = false;
-                        cx.notify();
-                    })),
-                );
-            }
-            for (candidate_index, candidate) in session.catalog_posts().iter().enumerate() {
-                let id = candidate.id.clone();
-                let title = candidate.title.clone();
-                row = row.child(
-                    Button::new((
-                        "intake-link-post",
-                        index * session.catalog_posts().len() + candidate_index,
-                    ))
-                    .small()
-                    .label(format!("{}: {} ({})", cx.t("intake-link-post"), title, id))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(Ok(session)) = &mut view.review {
-                            view.error =
-                                session.link_post(index, &CustomerPostId(id.clone())).err();
-                        }
-                        view.save_draft();
-                        view.final_review = false;
-                        cx.notify();
-                    })),
-                );
-            }
-            let similar = session.similar_customers(name);
-            if !similar.is_empty() {
-                row = row.child(Label::new(format!(
-                    "{}: {}",
-                    cx.t("intake-similar"),
-                    similar.join(", ")
-                )));
-            }
-            row = row
+        if !self.final_review {
+            section = section
+                .child(Label::new(cx.t("intake-customer-input")))
+                .child(Input::new(customer).small())
                 .child(
-                    Button::new(("intake-create-customer", index))
-                        .small()
-                        .label(cx.t("intake-create-customer"))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let name = view
+                    Button::new("intake-check-customer")
+                        .label(cx.t("intake-check-customer"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            let Some(Ok(session)) = view.review.take() else {
+                                return;
+                            };
+                            let checked = view
                                 .customer_input
                                 .as_ref()
-                                .unwrap()
-                                .read(cx)
-                                .value()
-                                .to_string();
-                            if name != view.checked_customer {
-                                view.error = Some(cx.t("intake-check-first").to_string());
-                                cx.notify();
-                                return;
-                            }
-                            if let Some(Ok(session)) = &mut view.review {
-                                view.error = session.create_customer(index, &name).err();
-                            }
-                            view.save_draft();
-                            view.final_review = false;
+                                .map(|input| input.read(cx).value().to_string())
+                                .unwrap_or_default();
+                            view.busy = true;
                             cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new(("intake-set-date", index))
-                        .small()
-                        .label(cx.t("intake-set-date"))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let value = view
-                                .date_input
-                                .as_ref()
-                                .unwrap()
-                                .read(cx)
-                                .value()
-                                .to_string();
-                            match value.parse() {
-                                Ok(date) => {
-                                    if let Some(Ok(session)) = &mut view.review {
-                                        view.error = session.confirm_date(index, date).err();
+                            cx.spawn(async move |this, cx| {
+                                let (session, result) = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let mut session = session;
+                                        let result = (|| {
+                                            let settings = Settings::load(&settings_path())
+                                                .map_err(|e| e.to_string())?;
+                                            let forum = organizer_forum(&settings)?;
+                                            session.refresh_catalog(&settings, &forum)
+                                        })();
+                                        (session, result)
+                                    })
+                                    .await;
+                                this.update(cx, |view, cx| {
+                                    view.busy = false;
+                                    match result {
+                                        Ok(()) => {
+                                            view.review = Some(Ok(session));
+                                            view.checked_customer = checked;
+                                            view.error = None;
+                                        }
+                                        Err(error) => {
+                                            view.review = Some(Ok(session));
+                                            view.error = Some(error);
+                                            view.checked_customer.clear();
+                                        }
                                     }
-                                }
-                                Err(_) => {
-                                    view.error = Some(cx.t("intake-invalid-date").to_string())
-                                }
-                            }
-                            view.save_draft();
-                            view.final_review = false;
-                            cx.notify();
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .detach();
                         })),
                 )
+                .child(Label::new(cx.t("intake-date-input")))
+                .child(Input::new(date).small())
+                .child(Label::new(cx.t("intake-staff-input")))
+                .child(Input::new(staff).small())
                 .child(
-                    Button::new(("intake-set-override", index))
-                        .small()
-                        .label(cx.t("intake-set-override"))
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                    Button::new("intake-session-staff")
+                        .label(cx.t("intake-session-staff"))
+                        .on_click(cx.listener(|view, _, _, cx| {
                             let value = view
                                 .staff_input
                                 .as_ref()
@@ -813,55 +671,176 @@ impl PhotoOrganizerView {
                                 .trim()
                                 .to_owned();
                             if let Some(Ok(session)) = &mut view.review {
-                                view.error = session
-                                    .set_staff_override(index, (!value.is_empty()).then_some(value))
-                                    .err();
+                                session.set_session_staff((!value.is_empty()).then_some(value));
                             }
+                            view.error = None;
                             view.save_draft();
                             view.final_review = false;
                             cx.notify();
                         })),
                 );
-            if index + 1 < session.groups.len() {
+            let name = &self.checked_customer;
+            for (index, group) in session.groups.iter().enumerate() {
+                let summary = format!(
+                    "{}: {} / {} / {}",
+                    index + 1,
+                    group.customer.as_deref().unwrap_or("—"),
+                    group.date.map_or_else(|| "—".into(), |d| d.to_string()),
+                    group
+                        .staff_override
+                        .as_deref()
+                        .or(session.session_staff.as_deref())
+                        .unwrap_or("—")
+                );
+                let mut row = v_flex().gap_1().child(Label::new(summary));
                 row = row.child(
-                    Button::new(("intake-merge", index))
+                    Button::new(("intake-hold-group", index))
                         .small()
-                        .label(cx.t("intake-merge"))
+                        .label(cx.t("intake-hold-group"))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(Ok(session)) = &mut view.review {
-                                view.error = session.merge(index).err();
+                                view.error = session.hold_group(index).err();
                             }
                             view.save_draft();
                             view.final_review = false;
                             cx.notify();
                         })),
                 );
-            }
-            for (photo_index, photo) in group.photos.iter().enumerate() {
-                let mut photo_row = v_flex()
-                    .gap_1()
-                    .child(Label::new(photo.path.to_string_lossy().into_owned()));
-                photo_row = photo_row.child(
-                    Button::new(("intake-hold-photo", index * 100000 + photo_index))
+                for (candidate_index, candidate) in session.customers.iter().enumerate() {
+                    let candidate = candidate.clone();
+                    row = row.child(
+                        Button::new((
+                            "intake-select-customer",
+                            index * session.customers.len() + candidate_index,
+                        ))
                         .small()
-                        .label(cx.t("intake-hold-photo"))
+                        .label(candidate.clone())
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(Ok(session)) = &mut view.review {
-                                view.error = session.hold_photo(index, photo_index).err();
+                                view.error = session.select_customer(index, &candidate).err();
                             }
                             view.save_draft();
                             view.final_review = false;
                             cx.notify();
                         })),
-                );
-                if photo_index > 0 {
-                    photo_row = photo_row.child(
-                        Button::new(("intake-split", index * 100000 + photo_index))
+                    );
+                }
+                for (candidate_index, candidate) in session.catalog_posts().iter().enumerate() {
+                    let id = candidate.id.clone();
+                    let title = candidate.title.clone();
+                    row = row.child(
+                        Button::new((
+                            "intake-link-post",
+                            index * session.catalog_posts().len() + candidate_index,
+                        ))
+                        .small()
+                        .label(format!("{}: {} ({})", cx.t("intake-link-post"), title, id))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(Ok(session)) = &mut view.review {
+                                view.error =
+                                    session.link_post(index, &CustomerPostId(id.clone())).err();
+                            }
+                            view.save_draft();
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                    );
+                }
+                let similar = session.similar_customers(name);
+                if !similar.is_empty() {
+                    row = row.child(Label::new(format!(
+                        "{}: {}",
+                        cx.t("intake-similar"),
+                        similar.join(", ")
+                    )));
+                }
+                row = row
+                    .child(
+                        Button::new(("intake-create-customer", index))
                             .small()
-                            .label(cx.t("intake-split"))
+                            .label(cx.t("intake-create-customer"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let name = view
+                                    .customer_input
+                                    .as_ref()
+                                    .unwrap()
+                                    .read(cx)
+                                    .value()
+                                    .to_string();
+                                if name != view.checked_customer {
+                                    view.error = Some(cx.t("intake-check-first").to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                                if let Some(Ok(session)) = &mut view.review {
+                                    view.error = session.create_customer(index, &name).err();
+                                }
+                                view.save_draft();
+                                view.final_review = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("intake-set-date", index))
+                            .small()
+                            .label(cx.t("intake-set-date"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let value = view
+                                    .date_input
+                                    .as_ref()
+                                    .unwrap()
+                                    .read(cx)
+                                    .value()
+                                    .to_string();
+                                match value.parse() {
+                                    Ok(date) => {
+                                        if let Some(Ok(session)) = &mut view.review {
+                                            view.error = session.confirm_date(index, date).err();
+                                        }
+                                    }
+                                    Err(_) => {
+                                        view.error = Some(cx.t("intake-invalid-date").to_string())
+                                    }
+                                }
+                                view.save_draft();
+                                view.final_review = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("intake-set-override", index))
+                            .small()
+                            .label(cx.t("intake-set-override"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let value = view
+                                    .staff_input
+                                    .as_ref()
+                                    .unwrap()
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .to_owned();
+                                if let Some(Ok(session)) = &mut view.review {
+                                    view.error = session
+                                        .set_staff_override(
+                                            index,
+                                            (!value.is_empty()).then_some(value),
+                                        )
+                                        .err();
+                                }
+                                view.save_draft();
+                                view.final_review = false;
+                                cx.notify();
+                            })),
+                    );
+                if index + 1 < session.groups.len() {
+                    row = row.child(
+                        Button::new(("intake-merge", index))
+                            .small()
+                            .label(cx.t("intake-merge"))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(Ok(session)) = &mut view.review {
-                                    view.error = session.split(index, photo_index).err();
+                                    view.error = session.merge(index).err();
                                 }
                                 view.save_draft();
                                 view.final_review = false;
@@ -869,75 +848,113 @@ impl PhotoOrganizerView {
                             })),
                     );
                 }
-                for target in 0..session.groups.len() {
-                    if target == index {
-                        continue;
-                    }
-                    let label =
-                        cx.message(&Message::new("intake-move-to").arg("number", target + 1));
+                for (photo_index, photo) in group.photos.iter().enumerate() {
+                    let mut photo_row = v_flex()
+                        .gap_1()
+                        .child(Label::new(photo.path.to_string_lossy().into_owned()));
                     photo_row = photo_row.child(
-                        Button::new(SharedString::from(format!(
-                            "intake-move-{index}-{photo_index}-{target}"
-                        )))
-                        .small()
-                        .label(label)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(Ok(session)) = &mut view.review {
-                                view.error = session.move_photo(index, photo_index, target).err();
-                            }
-                            view.save_draft();
-                            view.final_review = false;
-                            cx.notify();
-                        })),
+                        Button::new(("intake-hold-photo", index * 100000 + photo_index))
+                            .small()
+                            .label(cx.t("intake-hold-photo"))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(Ok(session)) = &mut view.review {
+                                    view.error = session.hold_photo(index, photo_index).err();
+                                }
+                                view.save_draft();
+                                view.final_review = false;
+                                cx.notify();
+                            })),
                     );
+                    if photo_index > 0 {
+                        photo_row = photo_row.child(
+                            Button::new(("intake-split", index * 100000 + photo_index))
+                                .small()
+                                .label(cx.t("intake-split"))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if let Some(Ok(session)) = &mut view.review {
+                                        view.error = session.split(index, photo_index).err();
+                                    }
+                                    view.save_draft();
+                                    view.final_review = false;
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    for target in 0..session.groups.len() {
+                        if target == index {
+                            continue;
+                        }
+                        let label =
+                            cx.message(&Message::new("intake-move-to").arg("number", target + 1));
+                        photo_row = photo_row.child(
+                            Button::new(SharedString::from(format!(
+                                "intake-move-{index}-{photo_index}-{target}"
+                            )))
+                            .small()
+                            .label(label)
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if let Some(Ok(session)) = &mut view.review {
+                                        view.error =
+                                            session.move_photo(index, photo_index, target).err();
+                                    }
+                                    view.save_draft();
+                                    view.final_review = false;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    row = row.child(photo_row);
                 }
-                row = row.child(photo_row);
+                section = section.child(row);
             }
-            section = section.child(row);
         }
         if let Some(error) = &self.error {
             section = section
                 .child(Label::new(display_session_error(error, cx)).text_color(cx.theme().danger));
         }
-        section = section.child(
-            Button::new("intake-cancel-session")
-                .label(cx.t("intake-cancel-session"))
-                .on_click(cx.listener(|view, _, _, cx| {
-                    let session = view.review.take();
-                    view.busy = true;
-                    cx.notify();
-                    cx.spawn(async move |this, cx| {
-                        let result = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let settings =
-                                    Settings::load(&settings_path()).map_err(|e| e.to_string())?;
-                                let ledger = UploadLedger::open(&database_path())
-                                    .map_err(|e| e.to_string())?;
-                                OrganizationSession::cancel_draft(&settings, &ledger)
+        if !self.final_review {
+            section = section.child(
+                Button::new("intake-cancel-session")
+                    .label(cx.t("intake-cancel-session"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        let session = view.review.take();
+                        view.busy = true;
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let settings = Settings::load(&settings_path())
+                                        .map_err(|e| e.to_string())?;
+                                    let ledger = UploadLedger::open(&database_path())
+                                        .map_err(|e| e.to_string())?;
+                                    OrganizationSession::cancel_draft(&settings, &ledger)
+                                })
+                                .await;
+                            this.update(cx, |view, cx| {
+                                view.busy = false;
+                                match result {
+                                    Ok(()) => {
+                                        view.review = None;
+                                        view.error = None;
+                                        view.final_review = false;
+                                        view.final_summary = None;
+                                    }
+                                    Err(error) => {
+                                        view.review = session;
+                                        view.error = Some(error);
+                                    }
+                                }
+                                cx.notify();
                             })
-                            .await;
-                        this.update(cx, |view, cx| {
-                            view.busy = false;
-                            match result {
-                                Ok(()) => {
-                                    view.review = None;
-                                    view.error = None;
-                                    view.final_review = false;
-                                    view.final_summary = None;
-                                }
-                                Err(error) => {
-                                    view.review = session;
-                                    view.error = Some(error);
-                                }
-                            }
-                            cx.notify();
+                            .ok();
                         })
-                        .ok();
-                    })
-                    .detach();
-                })),
-        );
+                        .detach();
+                    })),
+            );
+        }
         if self.final_review {
             if let Some(summary) = &self.final_summary {
                 match summary {
@@ -957,8 +974,20 @@ impl PhotoOrganizerView {
             section = section
                 .child(Label::new(cx.t("intake-final-instruction")))
                 .child(
+                    Button::new("intake-final-back")
+                        .label(cx.t("intake-final-back"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.final_review = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
                     Button::new("intake-confirm-session")
-                        .label(cx.t("intake-confirm-session"))
+                        .label(cx.t(if session.failures.is_empty() {
+                            "intake-confirm-session"
+                        } else {
+                            "intake-retry-session"
+                        }))
                         .on_click(cx.listener(|view, _, _, cx| {
                             let Some(Ok(session)) = view.review.take() else {
                                 return;
@@ -992,7 +1021,6 @@ impl PhotoOrganizerView {
                                 this.update(cx, |view, cx| {
                                     view.busy = false;
                                     view.confirming = false;
-                                    view.final_review = false;
                                     match outcome {
                                         Ok((result, held)) => {
                                             view.duplicate_results = result
@@ -1018,6 +1046,7 @@ impl PhotoOrganizerView {
                                                 }
                                             }
                                             if result.failures.is_empty() {
+                                                view.final_review = false;
                                                 view.review = None;
                                                 view.error = None;
                                             } else {
@@ -1186,21 +1215,41 @@ impl Render for PhotoOrganizerView {
         }
         GroupBox::new()
             .title(Label::new(cx.t("intake-heading")))
-            .child(folders)
             .child(
-                Button::new("intake-toggle-held")
-                    .label(cx.t(if self.held_menu {
-                        "intake-new-menu"
-                    } else {
-                        "intake-held-menu"
-                    }))
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.held_menu = !view.held_menu;
-                        cx.notify();
-                    })),
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("intake-mode")
+                            .label(cx.t("intake-new-menu"))
+                            .when(!self.held_menu, |button| button.primary())
+                            .when(self.held_menu, |button| button.outline())
+                            .disabled(busy && self.held_menu)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.held_menu = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("held-mode")
+                            .label(cx.t("intake-held-menu"))
+                            .when(self.held_menu, |button| button.primary())
+                            .when(!self.held_menu, |button| button.outline())
+                            .disabled(busy && !self.held_menu)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.held_menu = true;
+                                cx.notify();
+                            })),
+                    ),
             )
-            .when(self.held_menu, |group| group.child(self.held_section(cx)))
+            .when(!self.held_menu, |group| group.child(folders))
+            .when(self.held_menu, |group| {
+                group
+                    .child(self.held_section(cx))
+                    .children(self.error.as_ref().map(|error| {
+                        Label::new(display_session_error(error, cx)).text_color(cx.theme().danger)
+                    }))
+            })
             .children(self.duplicate_results.iter().map(|(duplicate, retained)| {
                 Label::new(
                     cx.message(
@@ -1215,9 +1264,10 @@ impl Render for PhotoOrganizerView {
                     .as_ref()
                     .map(|error| Label::new(cx.message(error)).text_color(cx.theme().danger)),
             )
-            .when(!self.held_menu || self.review.is_some(), |group| {
-                group.child(self.review_section(cx))
+            .when(!self.held_menu, |group| {
+                group
+                    .child(self.review_section(cx))
+                    .child(self.session_controls(cx))
             })
-            .child(self.session_controls(cx))
     }
 }

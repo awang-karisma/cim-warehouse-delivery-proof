@@ -20,5 +20,5 @@
 ## Comments
 
 - `OrganizationSession` checks the Proof Forum for Customer Post titles, supports explicit Post ID selection and create-new decisions, and blocks conflicting assignments before moving photos. It also requires explicit date acknowledgement for metadata warnings and exposes a final-review summary. These behaviors are covered in `tests/photo_organizer.rs`.
-- After the UI redesign, verify `PhotoOrganizerView` end to end: edit groups, choose or create Customers including similar-name choices, assign session staff and overrides, resolve date warnings, review the summary, confirm, and retry failed moves. Check that cancellation leaves unconfirmed photos untouched. UI tests are deferred until the redesign.
+- The Photo Intake workspace separates session editing from read-only final review. Verify the workflow end to end on the office desktop: edit groups, choose or create Customers including similar-name choices, assign session staff and overrides, resolve date warnings, review the summary, confirm, and retry failed moves. Check that cancellation leaves unconfirmed photos untouched.
 - On Windows, verify case-colliding filenames cannot overwrite an existing photo and that the failed move stays visible and retryable.

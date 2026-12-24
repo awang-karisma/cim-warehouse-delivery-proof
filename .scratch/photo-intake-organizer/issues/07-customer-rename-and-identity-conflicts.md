@@ -20,4 +20,4 @@
 ## Comments
 
 - `UploadEngine::scan_identity_attention` checks identity and name warnings without hashing photos or writing to Discord. The shell runs it during hidden startup and background refresh, combines it with organizer attention in the tray, and retains existing warnings when lookup fails. Core rename and conflict operations are covered through the fake Proof Forum and ledger.
-- After the UI redesign, verify the old/new name notice, both rename choices, the retained mismatch, marker restoration, and explicit similar-name decisions. Verify tray attention from hidden startup and actual OS notification delivery. The live Proof Forum and setup contracts passed; they do not verify the desktop workflow. UI tests are deferred until the redesign.
+- On the office desktop, verify the old/new name notice, both rename choices, the retained mismatch, marker restoration, and explicit similar-name decisions in Deliveries. Verify tray attention from hidden startup and actual OS notification delivery. The live Proof Forum and setup contracts passed; they do not verify the desktop workflow.
