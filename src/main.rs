@@ -19,6 +19,7 @@ mod paths;
 mod photo_organizer_view;
 mod preferences;
 mod setup;
+mod severity;
 mod shell;
 mod start_on_boot;
 mod supplier_view;

@@ -393,6 +393,13 @@ fn show_window(cx: &mut App) {
     let first_run = crate::setup::needs_setup();
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         let handle = window.window_handle();
+        // Follow the system light/dark setting now and whenever it changes.
+        gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+        window
+            .observe_window_appearance(|window, cx| {
+                gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+            })
+            .detach();
         cx.new(|cx| crate::setup::AppRoot::new(window, cx, first_run, handle))
     });
     cx.spawn(async move |cx| {

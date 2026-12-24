@@ -601,7 +601,7 @@ impl PhotoOrganizerView {
                     .px_2()
                     .border_1()
                     .border_color(if active {
-                        cx.theme().danger
+                        cx.theme().primary
                     } else {
                         cx.theme().border
                     })
@@ -648,7 +648,7 @@ impl PhotoOrganizerView {
             Label::new(
                 cx.message(&Message::new("intake-blockers-heading").arg("count", blockers.len())),
             )
-            .text_color(cx.theme().danger),
+            .text_color(cx.theme().warning),
         );
         for blocker in blockers {
             section = section.child(Label::new(format!("- {blocker}")));
@@ -735,7 +735,7 @@ impl PhotoOrganizerView {
                         blocker_count += 1;
                         blocker_section = blocker_section.child(
                             Label::new(display_session_error(blocker, cx))
-                                .text_color(cx.theme().danger),
+                                .text_color(cx.theme().warning),
                         );
                     }
                     if blocker_count == 0 {
@@ -751,7 +751,7 @@ impl PhotoOrganizerView {
                                         .arg("count", blocker_count),
                                 ),
                             )
-                            .text_color(cx.theme().danger),
+                            .text_color(cx.theme().warning),
                         );
                         section = section.child(blocker_section);
                     }
@@ -1279,7 +1279,7 @@ impl PhotoOrganizerView {
                         PhotoWarning::MetadataConflict => "intake-warning-conflict",
                     };
                     photo_row =
-                        photo_row.child(Label::new(cx.t(key)).text_color(cx.theme().danger));
+                        photo_row.child(Label::new(cx.t(key)).text_color(cx.theme().warning));
                 }
                 photos = photos.child(photo_row);
             }

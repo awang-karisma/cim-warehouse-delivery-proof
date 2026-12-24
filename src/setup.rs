@@ -11,7 +11,7 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::stepper::{Stepper, StepperItem};
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Selectable, h_flex, v_flex};
 use gpui_kit::*;
 use warehouse_delivery_proof::credentials::{CredentialStore, KeyringCredentialStore};
 use warehouse_delivery_proof::proof_forum::discord::DiscordProofForum;
@@ -21,6 +21,7 @@ use warehouse_delivery_proof::proof_forum::{
 };
 
 use crate::i18n::{Language, Message};
+use crate::severity::Severity;
 use crate::shell::Translate;
 use warehouse_delivery_proof::settings::{self, Settings};
 
@@ -148,6 +149,7 @@ pub struct SetupView {
     poll: Option<Task<()>>,
     start_on_boot: bool,
     status: Option<Message>,
+    status_severity: Severity,
     store: Arc<dyn CredentialStore>,
     setup: Option<Arc<dyn SetupForum>>,
 }
@@ -227,6 +229,7 @@ impl SetupView {
                 .map(|settings| settings.start_on_boot)
                 .unwrap_or(true),
             status: None,
+            status_severity: Severity::Error,
             store: Arc::new(KeyringCredentialStore),
             setup: None,
         }
@@ -234,6 +237,7 @@ impl SetupView {
 
     fn set_status(&mut self, key: &'static str) {
         self.status = Some(Message::new(key));
+        self.status_severity = crate::severity::setup_status(key);
     }
 
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
@@ -612,6 +616,7 @@ impl SetupView {
         if let Err(notice) = warehouse_delivery_proof::photo_organizer::validate_folders(&settings)
         {
             self.status = Some(Message::from(&notice));
+            self.status_severity = Severity::Error;
             cx.notify();
             return;
         }
@@ -894,11 +899,9 @@ impl Render for SetupView {
                     .title(Label::new(cx.t("setup-current-step")))
                     .child(self.step_content(cx)),
             )
-            .children(
-                self.status
-                    .as_ref()
-                    .map(|status| Label::new(cx.message(status)).text_color(cx.theme().danger)),
-            )
+            .children(self.status.as_ref().map(|status| {
+                Label::new(cx.message(status)).text_color(self.status_severity.color(cx))
+            }))
             .child(
                 h_flex()
                     .gap_2()

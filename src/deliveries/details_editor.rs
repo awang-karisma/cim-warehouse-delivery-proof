@@ -201,7 +201,7 @@ impl DeliveryDetailsEditor {
             .map(|(i, name)| {
                 Button::new((id, i))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(name.clone())
                     .disabled(busy)
                     .on_click(cx.listener(move |editor, _, window, cx| {
@@ -220,7 +220,8 @@ impl DeliveryDetailsEditor {
             .child(Label::new(cx.t(label)))
             .child(
                 div()
-                    .w(px(320.))
+                    .w_full()
+                    .max_w(px(320.))
                     .child(Input::new(self.input(field)).small().cleanable(true)),
             )
             .child(h_flex().gap_1().flex_wrap().children(picks))

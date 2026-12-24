@@ -735,11 +735,13 @@ impl DeliveriesView {
             .gap_2()
             .child(
                 div()
-                    .w(px(240.))
+                    .w_full()
+                    .min_w(px(200.))
+                    .max_w(px(280.))
                     .child(Input::new(&self.customer_filter).small().cleanable(true)),
             )
             .child(
-                div().w(px(240.)).child(
+                div().w_full().min_w(px(200.)).max_w(px(280.)).child(
                     DatePicker::new(&self.date_filter)
                         .small()
                         .cleanable(true)
@@ -847,7 +849,7 @@ impl DeliveriesView {
                                 .arg("existing", warning.existing_title.as_str()),
                         ),
                     )
-                    .text_color(cx.theme().danger),
+                    .text_color(cx.theme().warning),
                 );
                 for (candidate_index, candidate) in scan
                     .identity_candidates
@@ -903,7 +905,7 @@ impl DeliveriesView {
                                 ),
                         ),
                     )
-                    .text_color(cx.theme().danger),
+                    .text_color(cx.theme().warning),
                 );
                 if let IdentityProblem::Renamed { kept, .. } = &warning.problem {
                     let customer = warning.customer.clone();
