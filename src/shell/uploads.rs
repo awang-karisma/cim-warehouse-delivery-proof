@@ -103,6 +103,12 @@ pub(crate) struct Uploader {
     /// Set by the watcher thread when the folder changes.
     changed: Arc<AtomicBool>,
     watcher: Option<(PathBuf, RecommendedWatcher)>,
+    /// False once a pass found nothing to upload to (no Supplier archive set up).
+    configured: bool,
+    /// The line the last pass ended with, for the status bar.
+    last_result: Option<Notice>,
+    /// Per-photo problems of the last pass, for the status bar's tooltip.
+    photo_errors: Vec<Notice>,
 }
 
 impl EventEmitter<UploadPassFinished> for Uploader {}
@@ -120,7 +126,27 @@ impl Uploader {
             shown_progress: None,
             changed: Arc::default(),
             watcher: None,
+            configured: true,
+            last_result: None,
+            photo_errors: Vec::new(),
         }
+    }
+
+    /// Whether this archive can upload: Pengiriman once set up, Penerimaan
+    /// Barang once a Supplier Folder and forum are configured. Known after
+    /// the first pass.
+    pub(crate) fn is_configured(&self) -> bool {
+        self.configured
+    }
+
+    /// How the last pass ended; `None` before one has, or after a problem
+    /// staff must fix (the banner shows that).
+    pub(crate) fn last_result(&self) -> Option<&Notice> {
+        self.last_result.as_ref()
+    }
+
+    pub(crate) fn photo_errors(&self) -> &[Notice] {
+        &self.photo_errors
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -197,12 +223,19 @@ impl Uploader {
         self.shown_progress = None;
         let Some((result, retry_at, watcher)) = outcome else {
             // Not set up yet: try again at the next rescan.
+            self.configured = false;
             self.scheduler.finished(now, None);
             cx.notify();
             super::refresh_tray(cx);
             return;
         };
+        self.configured = true;
         self.scheduler.finished(now, retry_at);
+        self.last_result = super::status_bar::result_notice(&result);
+        self.photo_errors = result
+            .as_ref()
+            .map(|report| report.photo_errors.clone())
+            .unwrap_or_default();
         if let Some(watcher) = watcher {
             log::info!("watching {} for new photos", watcher.0.display());
             self.watcher = Some(watcher);

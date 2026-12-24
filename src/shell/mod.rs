@@ -8,11 +8,12 @@
 mod attention;
 pub(crate) mod main_window;
 mod page;
+mod status_bar;
 mod tray;
 mod uploads;
 mod window_state;
 
-pub(crate) use uploads::{UploadKind, Uploader, uploader};
+pub(crate) use uploads::{UploadKind, uploader};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -49,6 +50,7 @@ pub fn run(options: Options) {
             gpui_kit::component::set_locale(language.code());
             cx.set_quit_mode(QuitMode::Explicit); // closing the window no longer quits
             cx.bind_keys(page::key_bindings());
+            cx.bind_keys(status_bar::key_bindings());
             cx.set_global(I18n(Translator::new(language)));
             cx.set_global(Shell {
                 window: None,

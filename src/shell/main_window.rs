@@ -6,25 +6,32 @@ use std::sync::Arc;
 use super::page::{
     self, Page, ShowAttention, ShowDeliveries, ShowPhotoIntake, ShowSupplierReceipts,
 };
-use super::{I18n, Shell, Translate};
+use super::status_bar::{self, Banner, Segment, UploadAll, UploadCustomer, UploadSupplier};
+use super::{I18n, Shell, Translate, UploadKind, uploader};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
-use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage};
+use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage, format_date};
 use crate::i18n::{Language, Message};
 use crate::photo_organizer_view::PhotoOrganizerView;
 use crate::supplier_view::SupplierView;
-use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
+use crate::upload_now_view::{MakeEngine, UploadPassFinished};
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::badge::Badge;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants, DropdownButton};
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    Action, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
@@ -46,7 +53,6 @@ pub(crate) struct MainWindow {
     focus: FocusHandle,
     /// The page just changed: put the focus where its keys work.
     focus_page: bool,
-    upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
     supplier: Entity<SupplierView>,
     photo_organizer: Entity<PhotoOrganizerView>,
@@ -58,14 +64,16 @@ impl MainWindow {
         cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
         cx.observe_global::<Shell>(|_, cx| cx.notify()).detach();
         let make_engine: MakeEngine = Arc::new(warehouse_delivery_proof::settings::upload_engine);
-        let upload_now = cx.new(|cx| UploadNowView::new(super::UploadKind::Customer, cx));
         let deliveries = cx.new(|cx| DeliveriesView::new(make_engine, window, cx));
         // The table rescans after every pass.
-        cx.subscribe(&upload_now, |this, _, event: &UploadPassFinished, cx| {
-            this.deliveries.update(cx, |deliveries, cx| {
-                deliveries.upload_pass_finished(&event.0, cx)
-            });
-        })
+        cx.subscribe(
+            &uploader(UploadKind::Customer, cx),
+            |this, _, event: &UploadPassFinished, cx| {
+                this.deliveries.update(cx, |deliveries, cx| {
+                    deliveries.upload_pass_finished(&event.0, cx)
+                });
+            },
+        )
         .detach();
         let supplier = cx.new(|cx| SupplierView::new(window, cx));
         // "Buka Pengaturan" in an empty state opens Pengaturan.
@@ -84,7 +92,6 @@ impl MainWindow {
             page_scroll: Page::ALL.map(|_| ScrollHandle::new()),
             focus,
             focus_page: false,
-            upload_now,
             deliveries,
             supplier,
             photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
@@ -148,23 +155,164 @@ impl MainWindow {
             )
     }
 
-    /// Messages above every page: the last error and why uploads stopped.
+    /// Messages above every page: the last error, and a red banner with a
+    /// fix button for each archive whose uploads stopped. A banner has no
+    /// close button: it goes when a pass succeeds.
     fn banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let error = cx.global::<Shell>().last_error.clone();
-        let upload_problem = super::upload_problem(cx).map(|problem| {
-            cx.message(&Message::new("upload-stopped").arg("problem", problem.as_ref()))
+        let stopped = status_bar::banners(&cx.global::<Shell>().upload_problems);
+        let error = error.map(|error| {
+            let message = cx.message(&error);
+            banner_row(Alert::error("last-error", message), None)
         });
-        [error.map(|e| cx.message(&e)), upload_problem]
+        let stopped = stopped
             .into_iter()
-            .flatten()
-            .map(|text| {
-                div()
-                    .px_6()
-                    .pt_4()
-                    .child(Label::new(text).text_color(cx.theme().danger))
-                    .into_any_element()
-            })
-            .collect()
+            .map(|banner| self.stopped_banner(banner, cx));
+        error.into_iter().chain(stopped).collect()
+    }
+
+    fn stopped_banner(&self, banner: Banner, cx: &mut Context<Self>) -> AnyElement {
+        let Banner { kind, problem, fix } = banner;
+        let id = ("upload-stopped", kind.index());
+        let message = cx.message(
+            &Message::new("upload-stopped")
+                .arg("problem", cx.message(&Message::from(&problem)).as_ref()),
+        );
+        let alert = Alert::error(id, message).title(cx.t(archive_key(kind)));
+        let button = Button::new(("upload-fix", kind.index()))
+            .label(cx.t(fix.label_key()))
+            .small()
+            .primary()
+            .on_click(cx.listener(move |this, _, _, cx| match fix {
+                status_bar::Fix::OpenSettings => this.show(Page::Settings, cx),
+                status_bar::Fix::Retry => this.upload(Some(kind), cx),
+            }));
+        banner_row(alert, Some(button))
+    }
+
+    /// Runs "Unggah sekarang": every configured archive, or only `only`.
+    fn upload(&mut self, only: Option<UploadKind>, cx: &mut Context<Self>) {
+        for kind in status_bar::targets(only, configured(cx)) {
+            uploader(kind, cx).update(cx, |uploader, cx| uploader.upload_now(cx));
+        }
+    }
+
+    /// The window's last row: a segment per configured archive, and
+    /// "Unggah sekarang" at the right.
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let configured = configured(cx);
+        let mut bar = StatusBar::new().h_8();
+        for kind in status_bar::targets(None, configured) {
+            bar = bar.child(self.segment(kind, cx));
+        }
+        bar.right(self.upload_button(configured, cx))
+    }
+
+    fn segment(&self, kind: UploadKind, cx: &mut Context<Self>) -> impl IntoElement {
+        let uploader = uploader(kind, cx);
+        let uploader = uploader.read(cx);
+        let stopped = cx.global::<Shell>().upload_problems[kind.index()].is_some();
+        let progress = uploader.progress();
+        let segment = Segment::new(
+            uploader.is_running(),
+            progress.map(|p| (p.done, p.total)),
+            stopped,
+        );
+        let line = match segment {
+            Segment::Stopped => Some(cx.t("status-stopped")),
+            Segment::Uploading { .. } => progress
+                .and_then(|progress| {
+                    let delivery = progress.delivery.as_ref()?;
+                    Some(
+                        cx.message(
+                            &Message::new("upload-progress")
+                                .arg("done", progress.done)
+                                .arg("total", progress.total)
+                                .arg("name", delivery.customer.as_str())
+                                .arg("date", format_date(cx, delivery.delivery_date).as_ref()),
+                        ),
+                    )
+                })
+                .or_else(|| Some(cx.t("upload-now-running"))),
+            Segment::Idle => Some(
+                uploader
+                    .last_result()
+                    .map(|notice| cx.message(&Message::from(notice)))
+                    .unwrap_or_else(|| cx.t("status-idle")),
+            ),
+        };
+        let photo_errors: Vec<SharedString> = uploader
+            .photo_errors()
+            .iter()
+            .map(|notice| cx.message(&Message::from(notice)))
+            .collect();
+        let theme = cx.theme();
+        let (dot, text) = match segment {
+            Segment::Stopped => (theme.danger, theme.danger),
+            Segment::Uploading { .. } => (theme.primary, theme.foreground),
+            Segment::Idle => (theme.success, theme.muted_foreground),
+        };
+        h_flex()
+            .id(("status-segment", kind.index()))
+            .gap_2()
+            .pr_4()
+            .min_w_0()
+            .overflow_hidden()
+            .child(div().size_2().flex_shrink_0().rounded_full().bg(dot))
+            .child(
+                Label::new(cx.t(archive_key(kind)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text),
+            )
+            .children(segment.percent().map(|percent| {
+                Progress::new(("status-progress", kind.index()))
+                    .w_24()
+                    .value(percent)
+            }))
+            .children(line.map(|line| div().truncate().min_w_0().text_color(text).child(line)))
+            .when(
+                !photo_errors.is_empty() && segment == Segment::Idle,
+                |this| {
+                    let text = photo_errors.join("\n");
+                    this.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+                },
+            )
+    }
+
+    /// "Unggah sekarang": the main click uploads every configured archive;
+    /// the menu, with two archives, uploads just one.
+    fn upload_button(&self, configured: [bool; 2], cx: &mut Context<Self>) -> impl IntoElement {
+        let running = UploadKind::ALL
+            .into_iter()
+            .any(|kind| uploader(kind, cx).read(cx).is_running());
+        let label = cx.t("upload-now-button");
+        let main = Button::new("upload-now")
+            .label(label)
+            .primary()
+            .small()
+            .loading(running)
+            .tooltip_with_action(
+                cx.t("upload-now-tooltip"),
+                &UploadAll,
+                Some(page::KEY_CONTEXT),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.upload(None, cx)));
+        let entries: Vec<_> = status_bar::menu_entries(configured)
+            .into_iter()
+            .map(|kind| (cx.t(archive_key(kind)), status_bar::action_for(kind)))
+            .collect();
+        let focus = self.focus.clone();
+        let dropdown = DropdownButton::new("upload-now-menu")
+            .button(main)
+            .menu_accessibility_label(cx.t("upload-now-menu"))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.action_context(focus.clone());
+                for (label, action) in &entries {
+                    menu = menu.menu(label.clone(), action.boxed_clone());
+                }
+                menu
+            });
+        h_flex().gap_2().child(Kbd::label("Ctrl+U")).child(dropdown)
     }
 
     /// Until the full Perlu Perhatian page: what is waiting, by kind, with a
@@ -227,12 +375,8 @@ impl MainWindow {
             }))
     }
 
-    fn deliveries_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::archive_layout::archive_page(
-            Some(self.upload_section(cx).into_any_element()),
-            &self.deliveries,
-            cx,
-        )
+    fn deliveries_page(&self) -> impl IntoElement {
+        crate::archive_layout::archive_page(&self.deliveries)
     }
 
     fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -241,15 +385,6 @@ impl MainWindow {
             .child(self.start_on_boot_section(cx))
             .child(self.language_section(cx))
             .child(self.about_section(cx))
-    }
-
-    fn upload_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        GroupBox::new()
-            .pb_4()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .title(Label::new(cx.t("upload-heading")))
-            .child(self.upload_now.clone())
     }
 
     fn language_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -351,7 +486,7 @@ impl Render for MainWindow {
         let page = match self.page {
             Page::Attention => self.attention_page(cx).into_any_element(),
             Page::PhotoIntake => self.photo_organizer.clone().into_any_element(),
-            Page::Deliveries => self.deliveries_page(cx).into_any_element(),
+            Page::Deliveries => self.deliveries_page().into_any_element(),
             Page::SupplierReceipts => self.supplier.clone().into_any_element(),
             Page::Settings => self.settings_page(cx).into_any_element(),
         };
@@ -401,6 +536,13 @@ impl Render for MainWindow {
             .on_action(
                 cx.listener(|this, action: &ShowDeliveries, _, cx| this.show_action(action, cx)),
             )
+            .on_action(cx.listener(|this, _: &UploadAll, _, cx| this.upload(None, cx)))
+            .on_action(cx.listener(|this, _: &UploadCustomer, _, cx| {
+                this.upload(Some(UploadKind::Customer), cx)
+            }))
+            .on_action(cx.listener(|this, _: &UploadSupplier, _, cx| {
+                this.upload(Some(UploadKind::Supplier), cx)
+            }))
             .on_action(cx.listener(|this, action: &ShowSupplierReceipts, _, cx| {
                 this.show_action(action, cx)
             }))
@@ -417,7 +559,7 @@ impl Render for MainWindow {
                     .child(self.sidebar(cx))
                     .child(content),
             )
-        // A status bar goes here, as the window's last row.
+            .child(self.status_bar(cx))
     }
 }
 
@@ -429,4 +571,30 @@ fn icon(page: Page) -> IconName {
         Page::SupplierReceipts => IconName::Building2,
         Page::Settings => IconName::Settings,
     }
+}
+
+/// Which archives can upload, as the uploaders last found out.
+fn configured(cx: &App) -> [bool; 2] {
+    UploadKind::ALL.map(|kind| uploader(kind, cx).read(cx).is_configured())
+}
+
+/// The page name an archive goes by.
+fn archive_key(kind: UploadKind) -> &'static str {
+    match kind {
+        UploadKind::Customer => Page::Deliveries.key(),
+        UploadKind::Supplier => Page::SupplierReceipts.key(),
+    }
+}
+
+/// An alert with its fix button beside it.
+fn banner_row(alert: Alert, button: Option<Button>) -> AnyElement {
+    h_flex()
+        .w_full()
+        .gap_2()
+        .px_6()
+        .pt_4()
+        .items_center()
+        .child(alert)
+        .children(button)
+        .into_any_element()
 }

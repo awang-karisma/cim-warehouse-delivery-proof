@@ -53,7 +53,6 @@ about-build-date-unknown = Not recorded (local build)
 error-preferences-save = The language choice could not be saved: { $detail }
 
 ## Upload (the core's messages; keys listed in notice::keys::ALL)
-upload-heading = Upload
 upload-now-button = Upload now
 upload-now-running = Uploading…
 # During a pass: photos uploaded of those found pending, and the Delivery being uploaded.
@@ -63,6 +62,13 @@ upload-progress = Uploading { $done } of { $total ->
 }: { $name }, { $date }
 # Shown at the top of the window until a pass succeeds again.
 upload-stopped = Uploads have stopped until this is fixed: { $problem }
+# Status bar and the banner of a stopped upload.
+status-idle = Nothing is uploading
+status-stopped = Stopped
+upload-now-tooltip = Upload every archive now
+upload-now-menu = Upload only one archive
+banner-open-settings = Open Settings
+banner-retry = Try again
 upload-result-nothing-pending = Nothing to upload: every photo is already in Discord.
 upload-result-uploaded = Uploaded { $photos ->
     [one] 1 photo
@@ -80,7 +86,7 @@ upload-result-with-failures = Uploaded { $photos ->
 }; { $failed ->
     [one] 1 photo
    *[other] { $failed } photos
-} couldn't be uploaded (see below).
+} couldn't be uploaded (hover this status for details).
 upload-error-unauthorized = Discord rejected the bot token. Check the token and try again.
 upload-error-missing-permission = The bot lacks a permission it needs in the proof forum (view, create posts, send messages, attach files).
 upload-error-proof-forum-not-found = The proof forum or one of its customer posts no longer exists in Discord.
@@ -416,13 +422,6 @@ intake-held-empty = No held photos to review.
 
 ## Supplier receipts
 supplier-receipts-heading = Supplier Receipts
-supplier-upload-heading = Supplier upload
-supplier-upload-button = Upload supplier receipts
-supplier-upload-running = Uploading supplier receipts…
-supplier-upload-progress = Uploading supplier receipts: { $done } of { $total ->
-    [one] { $total } photo
-   *[other] { $total } photos
-}: { $name }, { $date }
 supplier-not-configured = Supplier receipts are not configured. Set a Supplier Folder and a distinct Supplier Proof Forum in Settings.
 supplier-settings-help = Optional supplier archive
 supplier-folder-picker = Choose the Supplier Folder

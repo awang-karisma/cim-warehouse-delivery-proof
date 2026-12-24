@@ -828,11 +828,6 @@ impl DeliveriesView {
         cx.notify();
     }
 
-    /// Whether a Delivery's detail page replaces the table.
-    pub fn detail_open(&self) -> bool {
-        self.detail.is_some()
-    }
-
     /// Puts the focus on the table (or the open detail page), so Ctrl+F, F5,
     /// the arrow keys and Esc work as soon as the page shows.
     pub fn focus_page(&self, window: &mut Window, cx: &mut App) {

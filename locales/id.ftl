@@ -44,16 +44,22 @@ about-build-date-unknown = Tidak tercatat (build lokal)
 error-preferences-save = Pilihan bahasa tidak dapat disimpan: { $detail }
 
 ## Unggah (pesan dari inti aplikasi; kunci tercantum di notice::keys::ALL)
-upload-heading = Unggah
 upload-now-button = Unggah sekarang
 upload-now-running = Mengunggah…
 # Selama unggahan: foto yang sudah terunggah dari yang tertunda, dan Pengiriman yang sedang diunggah.
 upload-progress = Mengunggah { $done } dari { $total } foto: { $name }, { $date }
 # Tampil di atas jendela sampai unggahan berhasil lagi.
 upload-stopped = Unggahan berhenti sampai masalah ini diperbaiki: { $problem }
+# Status bar dan banner unggahan yang berhenti.
+status-idle = Tidak ada yang sedang diunggah
+status-stopped = Berhenti
+upload-now-tooltip = Unggah semua arsip sekarang
+upload-now-menu = Unggah satu arsip saja
+banner-open-settings = Buka Pengaturan
+banner-retry = Coba lagi
 upload-result-nothing-pending = Tidak ada yang perlu diunggah: semua foto sudah ada di Discord.
 upload-result-uploaded = { $photos } foto dari { $deliveries } pengiriman berhasil diunggah.
-upload-result-with-failures = { $photos } foto dari { $deliveries } pengiriman berhasil diunggah; { $failed } foto gagal diunggah (lihat di bawah).
+upload-result-with-failures = { $photos } foto dari { $deliveries } pengiriman berhasil diunggah; { $failed } foto gagal diunggah (arahkan kursor ke status ini untuk rinciannya).
 upload-error-unauthorized = Discord menolak token bot. Periksa token lalu coba lagi.
 upload-error-missing-permission = Bot tidak memiliki izin yang diperlukan di forum bukti (melihat, membuat post, mengirim pesan, melampirkan file).
 upload-error-proof-forum-not-found = Forum bukti atau salah satu post pelanggannya sudah tidak ada di Discord.
@@ -370,10 +376,6 @@ intake-held-empty = Tidak ada foto ditahan untuk ditinjau.
 
 ## Penerimaan Barang (foto tanda terima dari pemasok)
 supplier-receipts-heading = Penerimaan Barang
-supplier-upload-heading = Unggah penerimaan
-supplier-upload-button = Unggah penerimaan barang
-supplier-upload-running = Mengunggah penerimaan barang…
-supplier-upload-progress = Mengunggah penerimaan barang: { $done } dari { $total } foto: { $name }, { $date }
 supplier-not-configured = Penerimaan barang belum diatur. Pilih Folder Pemasok dan Proof Forum Pemasok yang berbeda di Pengaturan.
 supplier-settings-help = Arsip pemasok (opsional)
 supplier-folder-picker = Pilih Folder Pemasok
