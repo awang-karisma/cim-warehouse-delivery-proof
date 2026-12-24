@@ -135,7 +135,7 @@ fn the_customer_folder_and_its_identity_marker_stay_for_the_next_delivery() {
         .unwrap();
 
     assert!(report.delivery_folder_removed);
-    assert!(!report.customer_folder_removed);
+    assert!(world.path("Puskesmas Ubung").is_dir());
     assert!(world.path("Puskesmas Ubung/.metadata").is_file());
     world.put("Puskesmas Ubung/2026-12-18/IMG_0002.jpg", "blue-8x6.jpg");
     let scan = world.engine().scan().unwrap();
@@ -431,8 +431,8 @@ fn supplier_receipts_verify_and_free_space_in_their_own_archive() {
         .unwrap();
     assert_eq!(report.deleted_photos, 1);
     assert!(
-        report.customer_folder_removed,
-        "suppliers have no identity marker"
+        supplier.path("Customer").is_dir(),
+        "a Supplier folder is never removed"
     );
     assert!(world.path("Customer/2026-12-17/IMG_0001.jpg").is_file());
 }

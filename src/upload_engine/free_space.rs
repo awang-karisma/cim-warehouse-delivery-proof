@@ -11,12 +11,11 @@
 //! Free space then deletes only the verified local originals, and only after
 //! re-reading each one and finding the content hash the ledger recorded. It
 //! deletes nothing but Proof Photo files directly inside the Delivery Folder,
-//! removes the Delivery Folder only when nothing at all is left in it, and the
-//! Customer folder only when nothing at all is left in that. A Customer folder
-//! keeps its identity marker (`.metadata`, see `customer_identity`), so a
-//! linked Customer's folder is never removed: the next Delivery for that
-//! Customer goes into the same linked folder, staff keep seeing its name, and
-//! no "missing folder" warning appears.
+//! and removes the Delivery Folder only when nothing at all is left in it. It
+//! never removes a Customer or Supplier folder, even an empty one: the folder
+//! holds its identity marker (`.metadata`, see `customer_identity`), the next
+//! Delivery goes into the same folder, staff keep seeing its name, and no
+//! "missing folder" warning appears.
 
 use std::collections::HashMap;
 use std::fs;
@@ -46,7 +45,6 @@ pub struct FreeSpaceReport {
     /// Photos left in place, and why.
     pub kept: Vec<KeptPhoto>,
     pub delivery_folder_removed: bool,
-    pub customer_folder_removed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +155,6 @@ impl UploadEngine {
             freed_bytes: 0,
             kept: Vec::new(),
             delivery_folder_removed: false,
-            customer_folder_removed: false,
         };
         let real_folders = self.is_real_delivery_folder(&folder);
         for photo in photos {
@@ -181,8 +178,6 @@ impl UploadEngine {
         }
         if real_folders {
             report.delivery_folder_removed = remove_if_empty(&folder.path);
-            report.customer_folder_removed = report.delivery_folder_removed
-                && remove_if_empty(&self.proof_folder.join(&folder.customer));
         }
         log::info!(
             "freed space on {:?} {}: deleted {} ({} bytes), kept {}",
