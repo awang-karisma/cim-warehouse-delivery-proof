@@ -21,6 +21,7 @@ mod i18n;
 mod paths;
 mod photo_organizer_view;
 mod preferences;
+mod settings_view;
 mod setup;
 mod severity;
 mod shell;

@@ -24,6 +24,7 @@ use crate::i18n::{Language, Message};
 use crate::severity::Severity;
 use crate::shell::Translate;
 use warehouse_delivery_proof::settings::{self, Settings};
+use warehouse_delivery_proof::setup_checks::{self, CheckFailure};
 
 const STEP_COUNT: usize = 6;
 
@@ -55,33 +56,11 @@ impl AppRoot {
             if let Ok(main) = cx.update_window(window_handle, |_, window, cx| {
                 cx.new(|cx| crate::shell::main_window::MainWindow::new(window, cx))
             }) {
-                Self::subscribe_main(cx, &main, window_handle);
                 root.setup = None;
                 root.main = Some(main);
                 cx.notify();
             }
         })
-        .detach();
-    }
-
-    fn subscribe_main(
-        cx: &mut Context<Self>,
-        main: &Entity<crate::shell::main_window::MainWindow>,
-        window_handle: gpui::AnyWindowHandle,
-    ) {
-        cx.subscribe(
-            main,
-            move |root, _, _: &crate::shell::main_window::OpenSettings, cx| {
-                if let Ok(setup) = cx.update_window(window_handle, |_, window, cx| {
-                    cx.new(|cx| SetupView::new(window, cx))
-                }) {
-                    Self::subscribe_setup(cx, &setup, window_handle);
-                    root.setup = Some(setup);
-                    root.main = None;
-                    cx.notify();
-                }
-            },
-        )
         .detach();
     }
 
@@ -100,7 +79,6 @@ impl AppRoot {
             }
         } else {
             let main = cx.new(|cx| crate::shell::main_window::MainWindow::new(window, cx));
-            Self::subscribe_main(cx, &main, window_handle);
             Self {
                 setup: None,
                 main: Some(main),
@@ -162,6 +140,9 @@ impl SetupView {
             .ok()
             .flatten()
             .unwrap_or_default();
+        if !saved_token.trim().is_empty() {
+            warehouse_delivery_proof::activity_log::redact(&saved_token);
+        }
         let token_placeholder = cx.t("setup-token-placeholder");
         let token = cx.new(|cx| {
             InputState::new(window, cx)
@@ -188,9 +169,9 @@ impl SetupView {
             InputState::new(window, cx).default_value(
                 defaults
                     .as_ref()
-                    .and_then(|s| s.supplier.as_ref())
-                    .map(|s| s.supplier_proof_forum_id.clone())
-                    .unwrap_or_default(),
+                    .and_then(|s| s.supplier_proof_forum_id())
+                    .unwrap_or_default()
+                    .to_owned(),
             )
         });
         Self {
@@ -199,8 +180,8 @@ impl SetupView {
             proof_folder: defaults.as_ref().map(|s| s.proof_folder.clone()),
             supplier_folder: defaults
                 .as_ref()
-                .and_then(|s| s.supplier.as_ref())
-                .map(|s| s.supplier_folder.clone()),
+                .and_then(|s| s.supplier_folder())
+                .map(std::path::Path::to_path_buf),
             token,
             server_id,
             forum_id,
@@ -278,12 +259,13 @@ impl SetupView {
     }
 
     fn check_token(&mut self, cx: &mut Context<Self>) {
-        let token = self.token.read(cx).value().to_string();
-        if token.trim().is_empty() {
-            self.set_status("setup-token-required");
+        let token = self.token.read(cx).value().trim().to_owned();
+        if token.is_empty() {
+            self.set_status(CheckFailure::TokenRequired.key());
             cx.notify();
             return;
         }
+        warehouse_delivery_proof::activity_log::redact(&token);
         let forum = Arc::new(DiscordProofForum::new(&token, "", ""));
         let identity_for_setup = forum.clone();
         self.setup = Some(forum);
@@ -291,7 +273,9 @@ impl SetupView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { identity_for_setup.bot_identity() })
+                .spawn(
+                    async move { setup_checks::check_token(identity_for_setup.as_ref(), &token) },
+                )
                 .await;
             this.update(cx, |view, cx| {
                 match result {
@@ -304,7 +288,7 @@ impl SetupView {
                         view.start_invite_poll(cx);
                         view.load_servers(cx);
                     }
-                    Err(_) => view.set_status("setup-token-invalid"),
+                    Err(failure) => view.set_status(failure.key()),
                 }
                 cx.notify();
             })
@@ -540,7 +524,7 @@ impl SetupView {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self.proof_folder.clone() else {
-            self.set_status("setup-folder-required");
+            self.set_status(CheckFailure::FolderRequired.key());
             cx.notify();
             return;
         };
@@ -548,20 +532,20 @@ impl SetupView {
             .selected_server
             .as_ref()
             .map(|server| server.id.clone())
-            .unwrap_or_else(|| self.server_id.read(cx).value().to_string());
+            .unwrap_or_else(|| self.server_id.read(cx).value().trim().to_owned());
         let forum_id = self
             .selected_forum
             .as_ref()
             .map(|forum| forum.id.clone())
-            .unwrap_or_else(|| self.forum_id.read(cx).value().to_string());
-        let token = self.token.read(cx).value().to_string();
-        if server_id.trim().is_empty() || forum_id.trim().is_empty() || token.trim().is_empty() {
-            self.set_status("setup-fields-required");
+            .unwrap_or_else(|| self.forum_id.read(cx).value().trim().to_owned());
+        let token = self.token.read(cx).value().trim().to_owned();
+        if server_id.is_empty() || forum_id.is_empty() || token.is_empty() {
+            self.set_status(CheckFailure::FieldsRequired.key());
             cx.notify();
             return;
         }
         if self.checked_token.as_deref() != Some(token.as_str()) {
-            self.set_status("setup-token-invalid");
+            self.set_status(CheckFailure::TokenRejected.key());
             cx.notify();
             return;
         }
@@ -571,36 +555,21 @@ impl SetupView {
                 .as_ref()
                 .is_some_and(|report| report.sufficient())
         {
-            self.set_status("setup-permissions-missing");
+            self.set_status(CheckFailure::PermissionsMissing.key());
             cx.notify();
             return;
         }
         let (time_zone, photo_intake) = load_existing_settings()
             .map(|settings| (settings.time_zone, settings.photo_intake))
             .unwrap_or_default();
-        let supplier_forum = self.supplier_forum_id.read(cx).value().to_string();
-        let supplier = match (self.supplier_folder.clone(), supplier_forum.trim()) {
-            (None, "") => None,
-            (Some(supplier_folder), forum) if !forum.is_empty() => {
-                if warehouse_delivery_proof::settings::folders_overlap(&supplier_folder, &folder)
-                    || forum == forum_id.trim()
-                {
-                    self.set_status("supplier-settings-distinct");
-                    cx.notify();
-                    return;
-                }
-                Some(warehouse_delivery_proof::settings::SupplierSettings {
-                    supplier_folder,
-                    supplier_proof_forum_id: forum.to_owned(),
-                })
-            }
-            _ => {
-                self.set_status("supplier-settings-required");
-                cx.notify();
-                return;
-            }
-        };
-        let settings = Settings {
+        let supplier_forum = self.supplier_forum_id.read(cx).value().trim().to_owned();
+        // The wizard sets the Supplier archive as a whole, or not at all.
+        if self.supplier_folder.is_some() != !supplier_forum.is_empty() {
+            self.set_status("supplier-settings-required");
+            cx.notify();
+            return;
+        }
+        let mut settings = Settings {
             proof_folder: folder,
             server_id,
             category_id: self
@@ -611,42 +580,48 @@ impl SetupView {
             time_zone,
             start_on_boot: self.start_on_boot,
             photo_intake,
-            supplier,
+            supplier: None,
         };
-        if let Err(notice) = warehouse_delivery_proof::photo_organizer::validate_folders(&settings)
-        {
+        settings.set_supplier(
+            self.supplier_folder.clone(),
+            Some(supplier_forum.clone()).filter(|forum| !forum.is_empty()),
+        );
+        if let Err(notice) = setup_checks::check_folders(&settings) {
             self.status = Some(Message::from(&notice));
             self.status_severity = Severity::Error;
             cx.notify();
             return;
         }
-        let Some(supplier_forum) = settings
-            .supplier
-            .as_ref()
-            .map(|supplier| supplier.supplier_proof_forum_id.clone())
-        else {
+        if supplier_forum.is_empty() {
             self.finish_save(&settings, &token, cx);
             return;
-        };
+        }
         // The Supplier Proof Forum gets the same permission check as the
         // Customer one before anything is saved.
         let Some(setup) = self.setup.clone() else {
-            self.set_status("setup-discord-error");
+            self.set_status(CheckFailure::DiscordUnavailable.key());
             cx.notify();
             return;
         };
         self.set_status("supplier-permissions-checking");
         let server_id = settings.server_id.clone();
+        let proof_forum_id = settings.proof_forum_id.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { setup.check_permissions(&server_id, &supplier_forum) })
+                .spawn(async move {
+                    setup_checks::check_supplier_forum(
+                        setup.as_ref(),
+                        &server_id,
+                        &proof_forum_id,
+                        &supplier_forum,
+                    )
+                })
                 .await;
             this.update(cx, |view, cx| {
                 match result {
-                    Ok(report) if report.sufficient() => view.finish_save(&settings, &token, cx),
-                    Ok(_) => view.set_status("supplier-permissions-missing"),
-                    Err(_) => view.set_status("supplier-forum-check-failed"),
+                    Ok(()) => view.finish_save(&settings, &token, cx),
+                    Err(failure) => view.set_status(failure.key()),
                 }
                 cx.notify();
             })
@@ -657,6 +632,7 @@ impl SetupView {
     }
 
     fn finish_save(&mut self, settings: &Settings, token: &str, cx: &mut Context<Self>) {
+        warehouse_delivery_proof::activity_log::redact(token);
         let result = (|| -> Result<(), String> {
             let boot = crate::start_on_boot::system()?;
             boot.set_enabled(self.start_on_boot)?;

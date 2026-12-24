@@ -1,5 +1,5 @@
-//! Temporary settings until the setup wizard (ticket 09): a JSON file in the
-//! app's config folder, and the bot token from an environment variable.
+//! The app's settings: a JSON file in the app's config folder. The bot token
+//! is kept apart, in the OS credential store (`credentials`).
 //!
 //! `<config folder>/warehouse-delivery-proof/settings.json`:
 //!
@@ -46,17 +46,37 @@ pub struct Settings {
     pub start_on_boot: bool,
     #[serde(default)]
     pub photo_intake: PhotoIntakeSettings,
-    /// Optional supplier receipt archive. Customer-only installs leave this unset.
+    /// Optional supplier receipt archive. Customer-only installs leave this
+    /// unset. Pengaturan sets the Supplier Folder and the Supplier Proof
+    /// Forum in different sections, so one of the two may be empty while the
+    /// archive is being set up; [`Settings::supplier_archive`] is the archive
+    /// only once both are set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier: Option<SupplierSettings>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplierSettings {
+    /// Empty until chosen.
+    #[serde(default)]
     pub supplier_folder: PathBuf,
-    /// A distinct forum channel on the same Discord server.
+    /// A distinct forum channel on the same Discord server; empty until chosen.
+    #[serde(default)]
     pub supplier_proof_forum_id: String,
+}
+
+impl SupplierSettings {
+    /// Whether both the Supplier Folder and the Supplier Proof Forum are set.
+    pub fn is_complete(&self) -> bool {
+        !self.supplier_folder.as_os_str().is_empty()
+            && !self.supplier_proof_forum_id.trim().is_empty()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.supplier_folder.as_os_str().is_empty()
+            && self.supplier_proof_forum_id.trim().is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -131,10 +151,11 @@ impl Settings {
         let Some(supplier) = &self.supplier else {
             return Ok(());
         };
-        if supplier.supplier_folder.as_os_str().is_empty()
-            || supplier.supplier_proof_forum_id.trim().is_empty()
-            || folders_overlap(&supplier.supplier_folder, &self.proof_folder)
-            || supplier.supplier_proof_forum_id.trim() == self.proof_forum_id.trim()
+        let folder = &supplier.supplier_folder;
+        let forum = supplier.supplier_proof_forum_id.trim();
+        if supplier.is_empty()
+            || (!folder.as_os_str().is_empty() && folders_overlap(folder, &self.proof_folder))
+            || (!forum.is_empty() && forum == self.proof_forum_id.trim())
         {
             return Err(invalid(
                 path,
@@ -142,6 +163,39 @@ impl Settings {
             ));
         }
         Ok(())
+    }
+
+    /// The Supplier archive, once both its folder and its forum are set.
+    pub fn supplier_archive(&self) -> Option<&SupplierSettings> {
+        self.supplier
+            .as_ref()
+            .filter(|supplier| supplier.is_complete())
+    }
+
+    /// Sets the Supplier archive's halves, `None` clearing one. Clearing both
+    /// removes the archive.
+    pub fn set_supplier(&mut self, folder: Option<PathBuf>, forum_id: Option<String>) {
+        let supplier = SupplierSettings {
+            supplier_folder: folder.unwrap_or_default(),
+            supplier_proof_forum_id: forum_id.map(|id| id.trim().to_owned()).unwrap_or_default(),
+        };
+        self.supplier = (!supplier.is_empty()).then_some(supplier);
+    }
+
+    /// The Supplier Folder, if set.
+    pub fn supplier_folder(&self) -> Option<&Path> {
+        self.supplier
+            .as_ref()
+            .map(|supplier| supplier.supplier_folder.as_path())
+            .filter(|folder| !folder.as_os_str().is_empty())
+    }
+
+    /// The Supplier Proof Forum id, if set.
+    pub fn supplier_proof_forum_id(&self) -> Option<&str> {
+        self.supplier
+            .as_ref()
+            .map(|supplier| supplier.supplier_proof_forum_id.trim())
+            .filter(|id| !id.is_empty())
     }
 }
 
@@ -247,7 +301,7 @@ pub fn upload_engine() -> Result<UploadEngine, EngineError> {
 pub fn supplier_upload_engine() -> Result<Option<UploadEngine>, EngineError> {
     let path = settings_path();
     let settings = Settings::load(&path)?;
-    let Some(supplier) = settings.supplier.as_ref() else {
+    let Some(supplier) = settings.supplier_archive() else {
         return Ok(None);
     };
     let store = crate::credentials::KeyringCredentialStore;
@@ -360,6 +414,36 @@ mod tests {
             "supplier":{"supplier_folder":"/srv/pemasok","supplier_proof_forum_id":"3"}}"#,
         );
         assert!(Settings::load(&path).is_ok());
+    }
+
+    #[test]
+    fn a_half_set_supplier_archive_loads_but_is_not_an_archive_yet() {
+        let (_dir, path) = write(
+            r#"{"proof_folder":"/srv/bukti","server_id":"1","proof_forum_id":"2",
+            "supplier":{"supplier_proof_forum_id":"3"}}"#,
+        );
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.supplier_proof_forum_id(), Some("3"));
+        assert_eq!(settings.supplier_folder(), None);
+        assert_eq!(settings.supplier_archive(), None);
+
+        settings.set_supplier(Some("/srv/pemasok".into()), Some("3".into()));
+        assert!(settings.supplier_archive().is_some());
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+
+        settings.set_supplier(None, None);
+        assert_eq!(settings.supplier, None);
+    }
+
+    #[test]
+    fn a_supplier_forum_equal_to_the_proof_forum_is_invalid_even_half_set() {
+        let (_dir, path) = write(
+            r#"{"proof_folder":"/srv/bukti","server_id":"1","proof_forum_id":"2",
+            "supplier":{"supplier_proof_forum_id":"2"}}"#,
+        );
+        let error = Settings::load(&path).unwrap_err();
+        assert_eq!(error.notice().key, keys::ERROR_SETTINGS_INVALID);
     }
 
     #[test]

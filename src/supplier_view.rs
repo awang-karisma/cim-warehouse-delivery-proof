@@ -23,8 +23,7 @@ impl SupplierView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let configured = Settings::load(&settings::settings_path())
             .ok()
-            .and_then(|settings| settings.supplier)
-            .is_some();
+            .is_some_and(|settings| settings.supplier_archive().is_some());
         if !configured {
             return Self {
                 configured,

@@ -9,17 +9,16 @@ use super::page::{
 use super::status_bar::{self, Banner, Segment, UploadAll, UploadCustomer, UploadSupplier};
 use super::{I18n, Shell, Translate, UploadKind, uploader};
 use crate::attention_view::{AttentionEvent, AttentionView};
-use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
+use crate::build_info::DISPLAY_NAME;
 use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage, format_date};
-use crate::i18n::{Language, Message};
+use crate::i18n::Message;
 use crate::photo_organizer_view::PhotoOrganizerView;
+use crate::settings_view::SettingsView;
 use crate::supplier_view::SupplierView;
 use crate::upload_now_view::{MakeEngine, UploadPassFinished};
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants, DropdownButton};
-use gpui_kit::component::description_list::DescriptionList;
-use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::progress::Progress;
@@ -32,15 +31,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    Action, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use warehouse_delivery_proof::settings::Settings;
-
-pub struct OpenSettings;
-
-impl EventEmitter<OpenSettings> for MainWindow {}
 
 /// The main window: a sidebar of pages beside the content area.
 ///
@@ -58,6 +52,7 @@ pub(crate) struct MainWindow {
     deliveries: Entity<DeliveriesView>,
     supplier: Entity<SupplierView>,
     photo_organizer: Entity<PhotoOrganizerView>,
+    settings: Entity<SettingsView>,
 }
 
 impl MainWindow {
@@ -129,6 +124,7 @@ impl MainWindow {
             deliveries,
             supplier,
             photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
+            settings: cx.new(|cx| SettingsView::new(window, cx)),
         }
     }
 
@@ -356,94 +352,6 @@ impl MainWindow {
     fn deliveries_page(&self) -> impl IntoElement {
         crate::archive_layout::archive_page(&self.deliveries)
     }
-
-    fn settings_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_4()
-            .child(self.start_on_boot_section(cx))
-            .child(self.language_section(cx))
-            .child(self.about_section(cx))
-    }
-
-    fn language_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = super::language(cx);
-        let buttons = Language::ALL.map(|language| {
-            Button::new(SharedString::from(language.code()))
-                .label(cx.t(language.name_key()))
-                .selected(language == active)
-                .outline()
-                .on_click(move |_, _, cx| super::set_language(language, cx))
-        });
-        GroupBox::new()
-            .pt_4()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .title(Label::new(cx.t("language-heading")))
-            .child(h_flex().flex_wrap().gap_2().children(buttons))
-    }
-
-    fn start_on_boot_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = Settings::load(&warehouse_delivery_proof::settings::settings_path())
-            .map(|settings| settings.start_on_boot)
-            .unwrap_or(false);
-        GroupBox::new()
-            .title(Label::new(cx.t("settings-heading")))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("edit-settings")
-                            .label(cx.t("settings-edit"))
-                            .outline()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings))),
-                    )
-                    .child(
-                        Button::new("start-on-boot-toggle")
-                            .label(if enabled {
-                                cx.t("settings-start-enabled")
-                            } else {
-                                cx.t("settings-start-disabled")
-                            })
-                            .outline()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                if let Err(error) = toggle_start_on_boot() {
-                                    log::error!("could not change start-on-boot: {error}");
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            )
-    }
-
-    fn about_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let build_date: SharedString = if BUILD_DATE.is_empty() {
-            cx.t("about-build-date-unknown")
-        } else {
-            BUILD_DATE.into()
-        };
-        GroupBox::new()
-            .pt_4()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .title(Label::new(cx.t("about-heading")))
-            .child(
-                DescriptionList::vertical()
-                    .columns(1)
-                    .bordered(false)
-                    .item(cx.t("about-version"), VERSION, 1)
-                    .item(cx.t("about-commit"), COMMIT, 1)
-                    .item(cx.t("about-build-date"), build_date, 1),
-            )
-    }
-}
-
-fn toggle_start_on_boot() -> Result<(), String> {
-    let path = warehouse_delivery_proof::settings::settings_path();
-    let mut settings = Settings::load(&path).map_err(|error| error.to_string())?;
-    settings.start_on_boot = !settings.start_on_boot;
-    crate::start_on_boot::system()?.set_enabled(settings.start_on_boot)?;
-    settings.save(&path)
 }
 
 impl Render for MainWindow {
@@ -466,12 +374,16 @@ impl Render for MainWindow {
             Page::PhotoIntake => self.photo_organizer.clone().into_any_element(),
             Page::Deliveries => self.deliveries_page().into_any_element(),
             Page::SupplierReceipts => self.supplier.clone().into_any_element(),
-            Page::Settings => self.settings_page(cx).into_any_element(),
+            Page::Settings => self.settings.clone().into_any_element(),
         };
         let scroll = &self.page_scroll[self.page.index()];
-        let body = if matches!(self.page, Page::Deliveries | Page::SupplierReceipts) {
-            // The archive pages have a definite height and lay themselves out:
-            // the table fills it, and the detail scrolls by itself.
+        let body = if matches!(
+            self.page,
+            Page::Deliveries | Page::SupplierReceipts | Page::Settings
+        ) {
+            // These pages have a definite height and lay themselves out: an
+            // archive's table fills it and its detail scrolls by itself, and
+            // Pengaturan has its own sidebar and scrolls its own pages.
             div()
                 .id(self.page.key())
                 .w_full()

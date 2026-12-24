@@ -1,13 +1,22 @@
 //! In-memory Proof Forum for tests. It behaves like Discord as far as the
 //! port contract goes (the same contract tests run against both), and lets a
-//! test look at everything that landed or make the next call fail.
+//! test look at everything that landed or make the next call fail. It also
+//! plays the setup side ([`SetupForum`]): the servers, categories and forums
+//! a bot can see, whether Discord accepts its token, and which permissions it
+//! lacks in a forum.
 
 use std::sync::{Mutex, MutexGuard};
 
+use std::collections::HashMap;
+
 use super::{
-    AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
-    PhotoAttachment, PostedMessage, ProofForum, ProofForumError, UploadLimits, discord_post_url,
+    AttachmentId, BotIdentity, CustomerPost, CustomerPostId, DiscordCategory, DiscordServer,
+    FetchedAttachment, FetchedMessage, MessageId, PermissionReport, PhotoAttachment, PostedMessage,
+    ProofForum, ProofForumCandidate, ProofForumError, SetupForum, UploadLimits, discord_post_url,
 };
+
+/// The made-up application (and bot user) id of the fake's bot.
+pub const BOT_ID: &str = "800000000000000000";
 
 /// The made-up Discord server the fake's Proof Forum is on, for its
 /// Customer Post links.
@@ -48,6 +57,17 @@ struct State {
     limits: UploadLimits,
     /// Attachment addresses carry this; bumping it expires the older ones.
     url_generation: u64,
+    setup: SetupState,
+}
+
+/// What the bot can see and do, for the [`SetupForum`] side.
+#[derive(Default)]
+struct SetupState {
+    token_rejected: bool,
+    servers: Vec<DiscordServer>,
+    categories: Vec<(String, DiscordCategory)>,
+    forums: Vec<(String, ProofForumCandidate)>,
+    missing_permissions: HashMap<String, Vec<String>>,
 }
 
 impl State {
@@ -179,6 +199,149 @@ impl FakeProofForum {
     /// after fail with `error`: Discord dropping out in the middle of a pass.
     pub fn fail_after(&self, calls: usize, error: ProofForumError) {
         self.state().fail_after = Some((calls, error));
+    }
+
+    /// Makes Discord reject the bot token from now on (HTTP 401).
+    pub fn reject_token(&self) {
+        self.state().setup.token_rejected = true;
+    }
+
+    /// A server the bot has been invited to.
+    pub fn add_server(&self, id: &str, name: &str) {
+        self.state().setup.servers.push(DiscordServer {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
+    }
+
+    /// A channel category on `server`.
+    pub fn add_category(&self, server: &str, id: &str, name: &str) {
+        self.state().setup.categories.push((
+            server.to_owned(),
+            DiscordCategory {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            },
+        ));
+    }
+
+    /// A forum channel on `server`, in `category` if given.
+    pub fn add_forum(&self, server: &str, id: &str, name: &str, category: Option<&str>) {
+        self.state().setup.forums.push((
+            server.to_owned(),
+            ProofForumCandidate {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                category_id: category.map(str::to_owned),
+            },
+        ));
+    }
+
+    /// Takes `permissions` away from the bot in the forum `forum`.
+    pub fn deny_permissions(&self, forum: &str, permissions: &[&str]) {
+        self.state().setup.missing_permissions.insert(
+            forum.to_owned(),
+            permissions.iter().map(|p| (*p).to_owned()).collect(),
+        );
+    }
+}
+
+impl SetupForum for FakeProofForum {
+    fn bot_identity(&self) -> Result<BotIdentity, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        state.setup.check_token()?;
+        Ok(BotIdentity {
+            application_id: BOT_ID.to_owned(),
+            user_id: BOT_ID.to_owned(),
+            public: true,
+        })
+    }
+
+    fn list_servers(&self) -> Result<Vec<DiscordServer>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        state.setup.check_token()?;
+        Ok(state.setup.servers.clone())
+    }
+
+    fn list_categories(&self, server_id: &str) -> Result<Vec<DiscordCategory>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        state.setup.check_server(server_id)?;
+        Ok(state
+            .setup
+            .categories
+            .iter()
+            .filter(|(server, _)| server == server_id)
+            .map(|(_, category)| category.clone())
+            .collect())
+    }
+
+    fn list_proof_forums(
+        &self,
+        server_id: &str,
+        category_id: Option<&str>,
+    ) -> Result<Vec<ProofForumCandidate>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        state.setup.check_server(server_id)?;
+        Ok(state
+            .setup
+            .forums
+            .iter()
+            .filter(|(server, forum)| {
+                server == server_id
+                    && category_id.is_none_or(|id| forum.category_id.as_deref() == Some(id))
+            })
+            .map(|(_, forum)| forum.clone())
+            .collect())
+    }
+
+    fn check_permissions(
+        &self,
+        server_id: &str,
+        forum_id: &str,
+    ) -> Result<PermissionReport, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        state.setup.check_server(server_id)?;
+        // Like Discord, the channel is looked up by id alone.
+        if !state
+            .setup
+            .forums
+            .iter()
+            .any(|(_, forum)| forum.id == forum_id)
+        {
+            return Err(ProofForumError::NotFound);
+        }
+        Ok(PermissionReport {
+            missing: state
+                .setup
+                .missing_permissions
+                .get(forum_id)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+}
+
+impl SetupState {
+    fn check_token(&self) -> Result<(), ProofForumError> {
+        if self.token_rejected {
+            Err(ProofForumError::Unauthorized)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_server(&self, server_id: &str) -> Result<(), ProofForumError> {
+        self.check_token()?;
+        if self.servers.iter().any(|server| server.id == server_id) {
+            Ok(())
+        } else {
+            Err(ProofForumError::NotFound)
+        }
     }
 }
 

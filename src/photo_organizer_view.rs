@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use gpui::PathPromptOptions;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
@@ -10,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use warehouse_delivery_proof::photo_organizer::{
     HeldPhoto, HoldReason, OrganizationSession, PhotoWarning, held_photos, known_customers,
-    scan_intake, validate_folders,
+    scan_intake,
 };
 use warehouse_delivery_proof::proof_forum::{CustomerPostId, discord::DiscordProofForum};
 use warehouse_delivery_proof::settings::{
@@ -84,32 +83,10 @@ fn display_session_error(error: &str, cx: &mut Context<PhotoOrganizerView>) -> S
         .join("\n")
 }
 
-#[derive(Clone, Copy)]
-struct Folder {
-    label: &'static str,
-    field: fn(&mut PhotoIntakeSettings) -> &mut Option<PathBuf>,
-}
-
-impl Folder {
-    const ALL: [Self; 3] = [
-        Self {
-            label: "intake-folder",
-            field: |folders| &mut folders.intake_folder,
-        },
-        Self {
-            label: "intake-duplicates-folder",
-            field: |folders| &mut folders.duplicates_folder,
-        },
-        Self {
-            label: "intake-holding-folder",
-            field: |folders| &mut folders.holding_folder,
-        },
-    ];
-}
-
 pub(crate) struct PhotoOrganizerView {
+    /// The Photo Intake settings, read again whenever Pengaturan saves.
     folders: Option<PhotoIntakeSettings>,
-    picking: bool,
+    settings_revision: u64,
     scanning: bool,
     folder_error: Option<Message>,
     review: Option<Result<OrganizationSession, Message>>,
@@ -154,7 +131,7 @@ impl PhotoOrganizerView {
             };
         Self {
             folders,
-            picking: false,
+            settings_revision: 0,
             scanning: false,
             folder_error,
             review,
@@ -223,85 +200,14 @@ impl PhotoOrganizerView {
         }
     }
 
-    fn pick_folder(&mut self, folder: Folder, cx: &mut Context<Self>) {
-        self.picking = true;
-        self.folder_error = None;
-        cx.notify();
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(cx.t(folder.label)),
-        });
-        cx.spawn(async move |this, cx| {
-            let selection = receiver.await;
-            this.update(cx, |view, cx| {
-                view.picking = false;
-                match selection {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            view.save_folder(folder, Some(path));
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        view.folder_error = Some(
-                            Message::new("intake-picker-error").arg("detail", error.to_string()),
-                        );
-                    }
-                    _ => {}
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn save_folder(&mut self, folder: Folder, selection: Option<PathBuf>) {
-        let path = settings_path();
-        let result = (|| {
-            let mut settings =
-                Settings::load(&path).map_err(|error| Message::from(error.notice()))?;
-            *(folder.field)(&mut settings.photo_intake) = selection;
-            validate_folders(&settings).map_err(|notice| Message::from(&notice))?;
-            settings
-                .save(&path)
-                .map_err(|detail| Message::new("intake-save-error").arg("detail", detail))?;
-            Ok(settings.photo_intake)
-        })();
-        match result {
-            Ok(folders) => {
-                self.folders = Some(folders);
-                self.review = None;
+    /// Pengaturan saved: read the Photo Intake folders again.
+    fn reload_folders(&mut self) {
+        match Settings::load(&settings_path()) {
+            Ok(settings) => {
+                self.folders = Some(settings.photo_intake);
                 self.folder_error = None;
             }
-            Err(error) => self.folder_error = Some(error),
-        }
-    }
-
-    fn adjust_gap(&mut self, increase: bool) {
-        let path = settings_path();
-        let result = (|| {
-            let mut settings =
-                Settings::load(&path).map_err(|error| Message::from(error.notice()))?;
-            let gap = &mut settings.photo_intake.rolling_gap_minutes;
-            *gap = if increase {
-                gap.saturating_add(5)
-            } else {
-                gap.saturating_sub(5)
-            };
-            settings
-                .save(&path)
-                .map_err(|detail| Message::new("intake-save-error").arg("detail", detail))?;
-            Ok(settings.photo_intake)
-        })();
-        match result {
-            Ok(folders) => {
-                self.folders = Some(folders);
-                self.review = None;
-                self.folder_error = None;
-            }
-            Err(error) => self.folder_error = Some(error),
+            Err(error) => self.folder_error = Some(Message::from(error.notice())),
         }
     }
 
@@ -348,8 +254,7 @@ impl PhotoOrganizerView {
     }
 
     fn held_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy =
-            self.busy || self.scanning || self.picking || matches!(&self.review, Some(Ok(_)));
+        let busy = self.busy || self.scanning || matches!(&self.review, Some(Ok(_)));
         let mut section = v_flex().gap_2().child(Label::new(cx.t("intake-held-menu")));
         if self.held_notices.is_empty() {
             if self.folder_error.is_none() {
@@ -456,10 +361,7 @@ impl PhotoOrganizerView {
                     .primary()
                     .loading(self.scanning)
                     .disabled(
-                        self.scanning
-                            || self.picking
-                            || matches!(&self.review, Some(Ok(_)))
-                            || !folder_configured,
+                        self.scanning || matches!(&self.review, Some(Ok(_))) || !folder_configured,
                     )
                     .on_click(cx.listener(|view, _, _, cx| view.scan(cx))),
             )
@@ -1429,74 +1331,12 @@ impl Render for PhotoOrganizerView {
             self.date_input = Some(cx.new(|cx| InputState::new(window, cx)));
             self.staff_input = Some(cx.new(|cx| InputState::new(window, cx)));
         }
-        let busy =
-            self.busy || self.scanning || self.picking || matches!(&self.review, Some(Ok(_)));
-        let mut folders = v_flex()
-            .gap_2()
-            .child(Label::new(cx.t("intake-settings-heading")));
-        if let Some(config) = &mut self.folders {
-            for folder in Folder::ALL {
-                let path = (folder.field)(config).as_deref();
-                let key = folder.label;
-                folders = folders.child(
-                    v_flex()
-                        .gap_1()
-                        .child(Label::new(cx.t(key)))
-                        .child(Label::new(path.map_or_else(
-                            || cx.t("intake-folder-unset"),
-                            |path| path.to_string_lossy().into_owned().into(),
-                        )))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new(SharedString::from(format!("{key}-choose")))
-                                        .label(cx.t("intake-folder-choose"))
-                                        .disabled(busy)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            view.pick_folder(folder, cx);
-                                        })),
-                                )
-                                .when(path.is_some(), |row| {
-                                    row.child(
-                                        Button::new(SharedString::from(format!("{key}-clear")))
-                                            .label(cx.t("intake-folder-clear"))
-                                            .disabled(busy)
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.save_folder(folder, None);
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        ),
-                );
-            }
-            folders = folders.child(
-                h_flex()
-                    .gap_2()
-                    .child(Label::new(cx.message(
-                        &Message::new("intake-gap").arg("minutes", config.rolling_gap_minutes),
-                    )))
-                    .child(
-                        Button::new("intake-gap-decrease")
-                            .label(cx.t("intake-gap-decrease"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.adjust_gap(false);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("intake-gap-increase")
-                            .label(cx.t("intake-gap-increase"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.adjust_gap(true);
-                                cx.notify();
-                            })),
-                    ),
-            );
+        let revision = crate::settings_view::revision(cx);
+        if revision != self.settings_revision {
+            self.settings_revision = revision;
+            self.reload_folders();
         }
+        let busy = self.busy || self.scanning || matches!(&self.review, Some(Ok(_)));
         GroupBox::new()
             .title(Label::new(cx.t("intake-heading")))
             .child(
@@ -1526,7 +1366,6 @@ impl Render for PhotoOrganizerView {
                             })),
                     ),
             )
-            .when(!self.held_menu, |group| group.child(folders))
             .when(self.held_menu, |group| {
                 group
                     .child(self.held_section(cx))
