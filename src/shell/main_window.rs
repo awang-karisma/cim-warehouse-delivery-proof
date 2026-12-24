@@ -64,7 +64,13 @@ impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Re-render as soon as the language changes.
         cx.observe_global::<I18n>(|_, cx| cx.notify()).detach();
-        cx.observe_global::<Shell>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Shell>(|this, cx| {
+            if let Some(page) = cx.global_mut::<Shell>().requested_page.take() {
+                this.show(page, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         let make_engine: MakeEngine = Arc::new(warehouse_delivery_proof::settings::upload_engine);
         let deliveries = cx.new(|cx| DeliveriesView::new(make_engine, window, cx));
         // The table rescans after every pass.
@@ -111,7 +117,11 @@ impl MainWindow {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
-            page: Page::START,
+            page: cx
+                .global_mut::<Shell>()
+                .requested_page
+                .take()
+                .unwrap_or(Page::START),
             page_scroll: Page::ALL.map(|_| ScrollHandle::new()),
             focus,
             focus_page: false,

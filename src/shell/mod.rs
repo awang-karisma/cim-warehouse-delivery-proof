@@ -45,7 +45,17 @@ pub fn run(options: Options) {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets) // without it, components' icons render blank
         .run(move |cx| {
+            // Windows names a toast after the app's identity; without one it
+            // shows "Windows PowerShell". Linux uses the name.
+            cx.set_app_identity(env!("CARGO_PKG_NAME"), DISPLAY_NAME);
             gpui_kit::init(cx);
+            // GPUI keeps one handler and GPUI Kit's own, set by `init`, only
+            // knows its in-app toasts, so ours replaces it (see `attention`).
+            cx.on_system_notification_response(|response, cx| {
+                if let Some(page) = attention::page_for_notification(&response.tag) {
+                    request_page(page, cx);
+                }
+            });
             crate::deliveries::table_view::bind_keys(cx);
             gpui_kit::component::set_locale(language.code());
             cx.set_quit_mode(QuitMode::Explicit); // closing the window no longer quits
@@ -69,6 +79,7 @@ pub fn run(options: Options) {
                 notification_gate: attention::NotificationGate::default(),
                 pending_modal: attention::PendingModal::default(),
                 window_state: Default::default(),
+                requested_page: None,
             });
             cx.on_app_quit(|cx| {
                 window_state::save_now(cx);
@@ -110,6 +121,8 @@ impl Global for I18n {}
 
 /// Shell state that outlives the window.
 struct Shell {
+    /// A page asked for by a click on a notification, taken by the main window.
+    requested_page: Option<page::Page>,
     window: Option<AnyWindowHandle>,
     /// A window is being opened; ignore further "show" requests until it is.
     opening: bool,
@@ -417,24 +430,22 @@ fn send_attention(message: String, cx: &mut App) {
     {
         return;
     }
-    cx.spawn(async move |cx| {
-        let text = message.clone();
-        let delivered = cx
-            .background_executor()
-            .spawn(async move { attention::deliver(&attention::DesktopNotifier, &text) })
-            .await;
-        cx.update(|cx| {
-            if attention::modal_required(
-                delivered,
-                cx.global::<Shell>().window.is_some(),
-                tray::available(cx),
-            ) {
-                cx.global_mut::<Shell>().pending_modal.push(message);
-                show_window(cx);
-            }
-        });
-    })
-    .detach();
+    let delivered = attention::deliver(&attention::DesktopNotifier(cx), &message);
+    if attention::modal_required(
+        delivered,
+        cx.global::<Shell>().window.is_some(),
+        tray::available(cx),
+    ) {
+        cx.global_mut::<Shell>().pending_modal.push(message);
+        show_window(cx);
+    }
+}
+
+/// Brings the window to the front on `page`, opening it if it is closed.
+fn request_page(page: page::Page, cx: &mut App) {
+    cx.activate(true);
+    cx.global_mut::<Shell>().requested_page = Some(page);
+    show_window(cx);
 }
 
 /// The problem that stopped uploads, translated, for the window and tray.

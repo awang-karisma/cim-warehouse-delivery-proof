@@ -8178,7 +8178,6 @@ dependencies = [
  "libheif-rs",
  "log",
  "notify",
- "notify-rust",
  "rusqlite",
  "same-file",
  "serde",

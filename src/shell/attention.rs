@@ -201,15 +201,30 @@ pub(super) trait Notifier {
     fn send(&self, message: &str) -> bool;
 }
 
-pub(super) struct DesktopNotifier;
+/// Tags every operating-system notification the shell posts. Posting again
+/// replaces the earlier one; all of them lead to Perlu Perhatian, which lists
+/// every item.
+pub(super) const NOTIFICATION_TAG: &str = "bukti-kirim/attention";
 
-impl Notifier for DesktopNotifier {
+/// The page a clicked notification opens, or `None` for a tag that isn't ours.
+pub(super) fn page_for_notification(tag: &str) -> Option<super::page::Page> {
+    (tag == NOTIFICATION_TAG).then_some(super::page::Page::Attention)
+}
+
+/// Posts through GPUI (Windows toast, freedesktop notification). GPUI cannot
+/// report whether the system showed it, so a post counts as delivered.
+pub(super) struct DesktopNotifier<'a>(pub &'a gpui_kit::App);
+
+impl Notifier for DesktopNotifier<'_> {
     fn send(&self, message: &str) -> bool {
-        notify_rust::Notification::new()
-            .summary(crate::build_info::DISPLAY_NAME)
-            .body(message)
-            .show()
-            .is_ok()
+        self.0
+            .show_system_notification(gpui_kit::SystemNotification {
+                tag: NOTIFICATION_TAG.into(),
+                title: crate::build_info::DISPLAY_NAME.into(),
+                body: message.to_owned().into(),
+                actions: Vec::new(),
+            });
+        true
     }
 }
 
@@ -386,6 +401,17 @@ mod tests {
             Some(ProofForumError::Unavailable("offline".into()).into());
         state.apply(Ok(offline));
         assert_eq!(state.archive(&Default::default()).candidates, [post]);
+    }
+
+    #[test]
+    fn clicking_our_notification_opens_attention_and_others_nothing() {
+        use super::super::page::Page;
+        assert_eq!(
+            page_for_notification(NOTIFICATION_TAG),
+            Some(Page::Attention)
+        );
+        assert_eq!(page_for_notification("gpui-component/notification/x"), None);
+        assert_eq!(page_for_notification(""), None);
     }
 
     #[test]
