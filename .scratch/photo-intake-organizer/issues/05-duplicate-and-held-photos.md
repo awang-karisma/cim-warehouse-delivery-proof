@@ -17,5 +17,6 @@
 
 ## Comments
 
-- Duplicate results must display the matching reason, and the notification behavior needs to satisfy the available-channel and fallback requirement. Failed moves remain retryable in the service; their visible presentation and persistent in-app notices still need verification.
-- UI tests are deferred until the user-requested UI redesign. Afterward, check duplicate and failure notices on the desktop, and manually verify actual OS notifications and the modal fallback when notification channels are unavailable.
+- The organizer persists held photos and reasons, and failed quarantine moves remain retryable after restart. Shell attention includes held photos, unresolved drafts, and duplicate-only drafts. Notification delivery and modal fallback policy are implemented and covered by logic tests in `src/shell/attention.rs`.
+- Deferred to the UI redesign: show the retained photo and exact-match reason in duplicate results, and verify that unresolved photos and retryable move failures remain visible after reopening the app. UI tests are deferred too.
+- Manually verify tray attention and actual OS notification delivery, including modal fallback when no other channel is available. Automated policy tests do not verify desktop delivery.

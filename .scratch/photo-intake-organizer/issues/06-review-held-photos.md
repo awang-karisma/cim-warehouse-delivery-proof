@@ -15,5 +15,5 @@
 
 ## Comments
 
-- Service coverage verifies subset selection, confirmation, cancellation, and re-holding. A separate Review Held Photos UI remains to be completed; the existing held-photo controls do not establish the separate-view criterion.
-- UI tests and desktop verification of the menu, listed reasons, and selection are deferred until the user-requested UI redesign.
+- `OrganizationSession::from_held` and `tests/photo_organizer.rs` cover subset selection, resume, confirmation, cancellation, and re-holding. Held photos stay in the Photo Holding Folder until confirmation.
+- Deferred to the UI redesign: give Review Held Photos a separate view, list each photo with its hold reason, and verify that selected photos start a new session without appearing in the normal intake view. UI tests are deferred until then.
