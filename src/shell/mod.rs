@@ -174,13 +174,17 @@ fn set_upload_problem(kind: UploadKind, problem: Option<Notice>, cx: &mut App) {
         return;
     }
     *slot = problem;
-    tray::retranslate(cx);
+    // Deferred: this runs while an `Uploader` is being updated, and the
+    // tooltip reads every uploader.
+    cx.defer(tray::retranslate);
     cx.refresh_windows();
 }
 
-/// Updates the tray tooltip, e.g. as a pass starts or ends.
+/// Updates the tray tooltip, e.g. as a pass starts or ends. Deferred until
+/// the current update ends: the caller is an `Uploader` being updated, and
+/// the tooltip reads every uploader.
 fn refresh_tray(cx: &mut App) {
-    tray::retranslate(cx);
+    cx.defer(tray::retranslate);
 }
 
 pub(crate) fn set_organizer_attention(attention: bool, cx: &mut App) {
