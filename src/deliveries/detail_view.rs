@@ -107,30 +107,30 @@ impl DeliveryDetailView {
             .bordered(false)
             .label_width(px(180.))
             .item(
-                key("delivery-detail-customer", "supplier-detail-supplier"),
+                cx.t(key("delivery-detail-customer", "supplier-detail-supplier")),
                 row.key.customer.clone(),
                 1,
             )
             .item(
-                key(
+                cx.t(key(
                     "delivery-detail-delivery-date",
                     "supplier-detail-arrival-date",
-                ),
+                )),
                 format_date(cx, row.key.delivery_date),
                 1,
             )
             .item(
-                key("delivery-detail-photos", "supplier-detail-photos"),
+                cx.t(key("delivery-detail-photos", "supplier-detail-photos")),
                 row.photo_count.to_string(),
                 1,
             )
             .item(
-                key("delivery-detail-pending", "supplier-detail-pending"),
+                cx.t(key("delivery-detail-pending", "supplier-detail-pending")),
                 row.pending_count.to_string(),
                 1,
             )
             .item(
-                key("delivery-detail-status", "supplier-detail-status"),
+                cx.t(key("delivery-detail-status", "supplier-detail-status")),
                 status_tag_kind(row.status, self.supplier, cx).into_any_element(),
                 1,
             )
