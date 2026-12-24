@@ -173,6 +173,17 @@ pub trait ProofForum: Send + Sync {
         ))
     }
 
+    /// Replaces the label of a message the app posted, keeping its photos,
+    /// in an archived Customer Post too. The message as edited, or `None` if
+    /// it was deleted. The app edits labels only for Responsible Staff and
+    /// Courier changes, and never deletes (ADR 0002).
+    fn edit_message(
+        &self,
+        post: &CustomerPostId,
+        message: &MessageId,
+        label: &str,
+    ) -> Result<Option<FetchedMessage>, ProofForumError>;
+
     /// The web address that opens the Customer Post in Discord. Built from
     /// ids alone, with no Discord call.
     fn customer_post_url(&self, post: &CustomerPostId) -> String;

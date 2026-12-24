@@ -46,6 +46,49 @@ pub struct LedgerPhoto {
     pub post_id: Option<CustomerPostId>,
 }
 
+/// The Responsible Staff and Courier of a Delivery; `None` when not set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeliveryDetails {
+    pub responsible_staff: Option<String>,
+    pub courier: Option<String>,
+}
+
+impl DeliveryDetails {
+    /// Each name trimmed and on one line, with runs of whitespace as one
+    /// space; a name left empty is not set.
+    pub fn normalized(&self) -> Self {
+        let name = |name: &Option<String>| {
+            name.as_deref()
+                .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|n| !n.is_empty())
+        };
+        Self {
+            responsible_staff: name(&self.responsible_staff),
+            courier: name(&self.courier),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.responsible_staff.is_none() && self.courier.is_none()
+    }
+}
+
+/// Every Responsible Staff and Courier name set on a Delivery, each once,
+/// alphabetical ignoring case: what the name pickers offer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownNames {
+    pub responsible_staff: Vec<String>,
+    pub couriers: Vec<String>,
+}
+
+/// A message the app posted for a Delivery, and the names its label shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryMessage {
+    pub post: CustomerPostId,
+    pub message: MessageId,
+    pub shown: DeliveryDetails,
+}
+
 /// Independent upload archives share one SQLite file but never share history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadNamespace {
@@ -209,6 +252,163 @@ impl UploadLedger {
             ).map_err(io_error)?;
         }
         Ok(())
+    }
+
+    /// The Responsible Staff and Courier of a Delivery.
+    pub fn delivery_details(&self, customer: &str, date: Date) -> io::Result<DeliveryDetails> {
+        self.connection
+            .query_row(
+                "SELECT (SELECT staff FROM delivery_staff WHERE customer = ?1 AND delivery_date = ?2),
+                        (SELECT courier FROM delivery_couriers WHERE customer = ?1 AND delivery_date = ?2)",
+                (customer, date.to_string()),
+                |row| {
+                    Ok(DeliveryDetails {
+                        responsible_staff: row.get(0)?,
+                        courier: row.get(1)?,
+                    })
+                },
+            )
+            .map_err(io_error)
+    }
+
+    /// Sets both names of a Delivery; a name that is `None` is cleared.
+    pub(crate) fn set_delivery_details(
+        &mut self,
+        customer: &str,
+        date: Date,
+        details: &DeliveryDetails,
+    ) -> io::Result<()> {
+        let transaction = self.connection.transaction().map_err(io_error)?;
+        let date = date.to_string();
+        for (table, column, value) in [
+            ("delivery_staff", "staff", &details.responsible_staff),
+            ("delivery_couriers", "courier", &details.courier),
+        ] {
+            match value {
+                Some(name) => transaction.execute(
+                    &format!("INSERT INTO {table} (customer, delivery_date, {column}) VALUES (?1, ?2, ?3) ON CONFLICT(customer, delivery_date) DO UPDATE SET {column} = excluded.{column}"),
+                    (customer, &date, name),
+                ),
+                None => transaction.execute(
+                    &format!("DELETE FROM {table} WHERE customer = ?1 AND delivery_date = ?2"),
+                    (customer, &date),
+                ),
+            }
+            .map_err(io_error)?;
+        }
+        transaction.commit().map_err(io_error)
+    }
+
+    pub fn known_names(&self) -> io::Result<KnownNames> {
+        let names = |sql: &str| -> io::Result<Vec<String>> {
+            let mut statement = self.connection.prepare(sql).map_err(io_error)?;
+            statement
+                .query_map([], |row| row.get(0))
+                .map_err(io_error)?
+                .collect::<Result<_, _>>()
+                .map_err(io_error)
+        };
+        Ok(KnownNames {
+            responsible_staff: names(
+                "SELECT DISTINCT staff FROM delivery_staff ORDER BY lower(staff), staff",
+            )?,
+            couriers: names(
+                "SELECT DISTINCT courier FROM delivery_couriers ORDER BY lower(courier), courier",
+            )?,
+        })
+    }
+
+    /// The messages posted for a Customer's Delivery, in posting order, with
+    /// the names each label shows.
+    pub(crate) fn delivery_messages(
+        &self,
+        customer: &str,
+        date: Date,
+    ) -> io::Result<Vec<DeliveryMessage>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT COALESCE(u.post_id, p.post_id), u.message_id, m.staff, m.courier
+                 FROM uploaded_photos u
+                 LEFT JOIN customer_posts p ON p.customer = ?1
+                 LEFT JOIN message_details m ON m.message_id = u.message_id
+                 WHERE u.namespace = 'customer' AND u.delivery_date = ?2
+                   AND (u.post_id = p.post_id OR (u.post_id IS NULL AND u.customer = ?1))
+                 GROUP BY u.message_id
+                 ORDER BY min(u.id)",
+            )
+            .map_err(io_error)?;
+        let rows = statement
+            .query_map((customer, date.to_string()), |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    DeliveryDetails {
+                        responsible_staff: row.get(2)?,
+                        courier: row.get(3)?,
+                    },
+                ))
+            })
+            .map_err(io_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io_error)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(post, message, shown)| {
+                Some(DeliveryMessage {
+                    post: CustomerPostId(post?),
+                    message: MessageId(message),
+                    shown,
+                })
+            })
+            .collect())
+    }
+
+    /// Notes the names a posted message's label shows.
+    pub(crate) fn record_message_details(
+        &self,
+        message: &MessageId,
+        shown: &DeliveryDetails,
+    ) -> io::Result<()> {
+        self.connection
+            .execute(
+                "INSERT INTO message_details (message_id, staff, courier) VALUES (?1, ?2, ?3) ON CONFLICT(message_id) DO UPDATE SET staff = excluded.staff, courier = excluded.courier",
+                (&message.0, &shown.responsible_staff, &shown.courier),
+            )
+            .map(drop)
+            .map_err(io_error)
+    }
+
+    /// The Customer Deliveries with a message whose label shows other names
+    /// than the Delivery has now.
+    pub(crate) fn deliveries_with_stale_labels(&self) -> io::Result<Vec<(String, Date)>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT DISTINCT p.customer, u.delivery_date
+                 FROM uploaded_photos u
+                 JOIN customer_posts p ON p.post_id = COALESCE(
+                     u.post_id, (SELECT post_id FROM customer_posts WHERE customer = u.customer))
+                 LEFT JOIN message_details m ON m.message_id = u.message_id
+                 LEFT JOIN delivery_staff s
+                     ON s.customer = p.customer AND s.delivery_date = u.delivery_date
+                 LEFT JOIN delivery_couriers c
+                     ON c.customer = p.customer AND c.delivery_date = u.delivery_date
+                 WHERE u.namespace = 'customer'
+                   AND (m.staff IS NOT s.staff OR m.courier IS NOT c.courier)
+                 ORDER BY p.customer, u.delivery_date",
+            )
+            .map_err(io_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(io_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io_error)?;
+        rows.into_iter()
+            .map(|(customer, date)| Ok((customer, date.parse().map_err(io_error)?)))
+            .collect()
     }
 
     pub(crate) fn organization_draft(

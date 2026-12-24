@@ -72,6 +72,7 @@ upload-error-settings-missing = The settings file { $path } is missing.
 upload-error-settings-invalid = The settings file { $path } is invalid: { $detail }
 upload-error-token-missing = The bot token isn't set (environment variable { $variable }).
 free-space-error-delivery-gone = The delivery { $customer } on { $date } is no longer in the folder.
+upload-error-supplier-details = Supplier receipts have no responsible staff or courier.
 
 ## Deliveries table
 deliveries-heading = Deliveries
@@ -121,6 +122,14 @@ delivery-detail-status = Status
 delivery-detail-error = Last upload error
 delivery-detail-open-in-discord = Open the customer post in Discord
 delivery-detail-gone = This delivery is no longer in the proof folder.
+delivery-details-heading = Responsible staff and courier
+delivery-details-hint = Both may stay empty: uploads never wait for them. Saving updates this delivery's messages in Discord.
+delivery-details-staff = Responsible staff
+delivery-details-courier = Courier (optional, e.g. BSA)
+delivery-details-save = Save names
+delivery-details-loading = Loading…
+delivery-details-saving = Saving and updating Discord…
+delivery-details-saved = Saved.
 
 ## Verify and free space (a section of the delivery detail)
 free-space-heading = Discord copies and disk space

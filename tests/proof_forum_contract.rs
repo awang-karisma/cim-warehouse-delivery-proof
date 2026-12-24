@@ -259,6 +259,82 @@ fn a_fetched_attachment_downloads_to_the_photo_that_was_posted(h: &dyn Harness) 
     assert_eq!(bytes, Some(photos[0].bytes.clone()));
 }
 
+fn editing_a_message_changes_its_label_and_keeps_its_photos(h: &dyn Harness) {
+    let post = h
+        .forum()
+        .create_customer_post(&h.title("Apotek Edit"), "Apotek Edit")
+        .unwrap();
+    let posted = h
+        .forum()
+        .post_message(
+            &post.id,
+            "17 Desember 2026",
+            &[photo("IMG_0005.jpg", "red-8x6.jpg")],
+        )
+        .unwrap();
+    let label = "17 Desember 2026\nPenanggung jawab: Budi\nKurir: BSA";
+
+    let edited = h
+        .forum()
+        .edit_message(&post.id, &posted.message_id, label)
+        .unwrap()
+        .expect("posted message exists");
+
+    assert_eq!(edited.id, posted.message_id);
+    assert_eq!(edited.label, label);
+    let fetched = h
+        .forum()
+        .fetch_message(&post.id, &posted.message_id)
+        .unwrap()
+        .expect("posted message exists");
+    assert_eq!(fetched.label, label);
+    let attachments: Vec<_> = fetched.attachments.iter().map(|a| a.id.clone()).collect();
+    assert_eq!(attachments, posted.attachment_ids);
+}
+
+fn editing_a_message_in_an_archived_customer_post_works(h: &dyn Harness) {
+    let post = h
+        .forum()
+        .create_customer_post(&h.title("Toko Edit"), "Toko Edit")
+        .unwrap();
+    let posted = h
+        .forum()
+        .post_message(
+            &post.id,
+            "1 Januari 2026",
+            &[photo("IMG_0006.jpg", "blue-8x6.jpg")],
+        )
+        .unwrap();
+    h.archive(&post.id);
+
+    let label = "1 Januari 2026\nKurir: BSA";
+    h.forum()
+        .edit_message(&post.id, &posted.message_id, label)
+        .unwrap()
+        .expect("posted message exists");
+
+    let fetched = h
+        .forum()
+        .fetch_message(&post.id, &posted.message_id)
+        .unwrap()
+        .expect("posted message exists");
+    assert_eq!(fetched.label, label);
+}
+
+fn editing_an_unknown_message_is_none(h: &dyn Harness) {
+    let post = h
+        .forum()
+        .create_customer_post(&h.title("Klinik Edit"), "Klinik Edit")
+        .unwrap();
+    let missing = MessageId("1000000000000000000".to_owned());
+    assert_eq!(
+        h.forum()
+            .edit_message(&post.id, &missing, "1 Januari 2026")
+            .unwrap(),
+        None
+    );
+}
+
 fn unknown_message_fetches_as_none(h: &dyn Harness) {
     let post = h
         .forum()
@@ -320,6 +396,9 @@ contract!(
     message_carries_its_label_and_photos_in_order,
     posting_into_an_archived_customer_post_works,
     a_fetched_attachment_downloads_to_the_photo_that_was_posted,
+    editing_a_message_changes_its_label_and_keeps_its_photos,
+    editing_a_message_in_an_archived_customer_post_works,
+    editing_an_unknown_message_is_none,
     unknown_message_fetches_as_none,
     unknown_customer_post_is_not_found,
     customer_post_url_opens_the_post_in_discord,

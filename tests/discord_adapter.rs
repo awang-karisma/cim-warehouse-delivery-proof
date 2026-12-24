@@ -319,6 +319,98 @@ fn an_unknown_message_fetches_as_none() {
     assert_eq!(setup.fetch(), Ok(None));
 }
 
+#[test]
+fn editing_a_label_patches_only_the_message_content() {
+    let setup = Setup::responses(&["200-message"]);
+
+    let edited = setup
+        .forum
+        .edit_message(
+            &CustomerPostId("1300000000000000001".into()),
+            &MessageId("1300000000000000002".into()),
+            "17 Desember 2026\nKurir: BSA",
+        )
+        .unwrap();
+
+    assert!(edited.is_some());
+    let requests = setup.script.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method.as_str(), "PATCH");
+    assert!(
+        requests[0]
+            .url
+            .ends_with("/channels/1300000000000000001/messages/1300000000000000002")
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&requests[0].body).unwrap(),
+        serde_json::json!({
+            "content": "17 Desember 2026\nKurir: BSA",
+            "allowed_mentions": { "parse": [] },
+        })
+    );
+}
+
+#[test]
+fn editing_in_an_archived_post_reopens_it_then_edits() {
+    let setup = Setup::new(vec![
+        Ok(recorded("400-thread-archived")),
+        json_response(serde_json::json!({ "id": "1300000000000000001" })),
+        Ok(recorded("200-message")),
+    ]);
+
+    let edited = setup
+        .forum
+        .edit_message(
+            &CustomerPostId("1300000000000000001".into()),
+            &MessageId("1300000000000000002".into()),
+            "17 Desember 2026",
+        )
+        .unwrap();
+
+    assert!(edited.is_some());
+    let requests = setup.script.requests.lock().unwrap();
+    let shown: Vec<_> = requests
+        .iter()
+        .map(|r| {
+            (
+                r.method.as_str().to_owned(),
+                r.url.rsplit("/v10").next().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "PATCH".into(),
+                "/channels/1300000000000000001/messages/1300000000000000002".into()
+            ),
+            ("PATCH".into(), "/channels/1300000000000000001".into()),
+            (
+                "PATCH".into(),
+                "/channels/1300000000000000001/messages/1300000000000000002".into()
+            ),
+        ]
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&requests[1].body).unwrap(),
+        serde_json::json!({ "archived": false })
+    );
+}
+
+#[test]
+fn editing_an_unknown_message_is_none() {
+    let setup = Setup::responses(&["404-unknown-message"]);
+
+    let edited = setup.forum.edit_message(
+        &CustomerPostId("1300000000000000001".into()),
+        &MessageId("1300000000000000002".into()),
+        "17 Desember 2026",
+    );
+
+    assert_eq!(edited, Ok(None));
+}
+
 // ---------------------------------------------------------------- the token
 
 #[test]

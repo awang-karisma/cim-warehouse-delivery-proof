@@ -654,6 +654,10 @@ impl DeliveriesView {
             view.with_free_space(free_space)
                 .with_gallery(make_engine, cx)
         });
+        let make_engine = self.make_engine.clone();
+        detail.update(cx, |detail, cx| {
+            detail.add_details_editor(make_engine, window, cx)
+        });
         let subscription = cx.subscribe_in(
             &detail,
             window,

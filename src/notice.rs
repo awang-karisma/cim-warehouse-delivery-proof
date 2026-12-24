@@ -114,8 +114,11 @@ pub mod keys {
     /// `variable`: the bot token environment variable is not set.
     pub const ERROR_TOKEN_MISSING: &str = "upload-error-token-missing";
     pub const ERROR_DELIVERY_GONE: &str = "free-space-error-delivery-gone";
+    /// Responsible Staff and Courier were set on a Supplier Receipt, which
+    /// takes neither.
+    pub const ERROR_SUPPLIER_DETAILS: &str = "upload-error-supplier-details";
 
-    pub const ALL: [&str; 18] = [
+    pub const ALL: [&str; 19] = [
         UPLOAD_NOW_BUTTON,
         UPLOAD_NOW_RUNNING,
         UPLOAD_RESULT_NOTHING_PENDING,
@@ -134,6 +137,7 @@ pub mod keys {
         ERROR_SETTINGS_INVALID,
         ERROR_TOKEN_MISSING,
         ERROR_DELIVERY_GONE,
+        ERROR_SUPPLIER_DETAILS,
     ];
 }
 

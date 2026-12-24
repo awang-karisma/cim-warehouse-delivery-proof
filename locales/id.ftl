@@ -54,6 +54,7 @@ upload-error-settings-missing = File pengaturan { $path } tidak ditemukan.
 upload-error-settings-invalid = File pengaturan { $path } tidak valid: { $detail }
 upload-error-token-missing = Token bot belum diatur (variabel lingkungan { $variable }).
 free-space-error-delivery-gone = Pengiriman { $customer } tanggal { $date } sudah tidak ada di folder.
+upload-error-supplier-details = Penerimaan dari pemasok tidak memiliki penanggung jawab atau kurir.
 
 ## Tabel pengiriman
 deliveries-heading = Pengiriman
@@ -100,6 +101,14 @@ delivery-detail-status = Status
 delivery-detail-error = Kesalahan unggah terakhir
 delivery-detail-open-in-discord = Buka post pelanggan di Discord
 delivery-detail-gone = Pengiriman ini sudah tidak ada di folder bukti.
+delivery-details-heading = Penanggung jawab dan kurir
+delivery-details-hint = Keduanya boleh kosong: unggahan tidak menunggu. Menyimpan akan memperbarui pesan pengiriman ini di Discord.
+delivery-details-staff = Penanggung jawab
+delivery-details-courier = Kurir (opsional, mis. BSA)
+delivery-details-save = Simpan nama
+delivery-details-loading = Memuat…
+delivery-details-saving = Menyimpan dan memperbarui Discord…
+delivery-details-saved = Tersimpan.
 
 ## Verifikasi dan kosongkan ruang (bagian dari detail pengiriman)
 free-space-heading = Salinan di Discord dan ruang disk

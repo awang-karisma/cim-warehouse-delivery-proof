@@ -21,6 +21,7 @@ pub use crate::proof_folder::{UnplacedPhoto, UnplacedReason};
 use crate::proof_forum::{
     CustomerPost, CustomerPostId, PhotoAttachment, ProofForum, ProofForumError,
 };
+pub use crate::upload_ledger::{DeliveryDetails, KnownNames};
 use crate::upload_ledger::{UploadLedger, UploadNamespace, UploadedPhoto};
 
 mod free_space;
@@ -409,6 +410,9 @@ impl UploadEngine {
                 delivery: current,
                 ..error
             });
+        if result.is_ok() {
+            self.update_stale_labels();
+        }
         match &result {
             Ok(report) => log::info!(
                 "upload pass finished: {} from {}",
@@ -485,7 +489,8 @@ impl UploadEngine {
                 total,
                 delivery: current.clone(),
             });
-            let label = indonesian_date::format(folder.delivery_date);
+            let details = self.current_details(&ledger, &folder.customer, folder.delivery_date)?;
+            let label = message_label(folder.delivery_date, &details);
             let mut post: Option<CustomerPostId> = None;
             let mut uploaded_any = false;
             let limits = self.forum.upload_limits();
@@ -520,6 +525,7 @@ impl UploadEngine {
                     self.post_batch(
                         &folder,
                         &label,
+                        &details,
                         &mut post,
                         &mut posts,
                         &mut ledger,
@@ -541,6 +547,7 @@ impl UploadEngine {
                 self.post_batch(
                     &folder,
                     &label,
+                    &details,
                     &mut post,
                     &mut posts,
                     &mut ledger,
@@ -567,6 +574,7 @@ impl UploadEngine {
         &self,
         folder: &DeliveryFolder,
         label: &str,
+        details: &DeliveryDetails,
         post: &mut Option<CustomerPostId>,
         posts: &mut Option<Vec<CustomerPost>>,
         ledger: &mut UploadLedger,
@@ -597,6 +605,7 @@ impl UploadEngine {
             .collect();
         ledger
             .record_uploaded_in(self.namespace, &uploaded)
+            .and_then(|()| ledger.record_message_details(&posted.message_id, details))
             .map_err(|error| self.ledger_error(&error))?;
         log::info!(
             "uploaded {} of {:?} {} as message {}",
@@ -607,6 +616,127 @@ impl UploadEngine {
         );
         report.uploaded_photos += uploaded.len();
         Ok(())
+    }
+
+    /// The Responsible Staff and Courier of a Delivery. Supplier Receipts
+    /// have neither.
+    pub fn delivery_details(&self, key: &DeliveryKey) -> Result<DeliveryDetails, EngineError> {
+        let ledger = self.open_ledger()?;
+        self.current_details(&ledger, &key.customer, key.delivery_date)
+    }
+
+    /// Every name set on a Delivery before, for the name pickers.
+    pub fn known_names(&self) -> Result<KnownNames, EngineError> {
+        self.open_ledger()?
+            .known_names()
+            .map_err(|e| self.ledger_error(&e))
+    }
+
+    /// Sets a Delivery's Responsible Staff and Courier, trimmed (an empty
+    /// name clears it), and edits the labels of the messages already posted
+    /// for it. The names are kept even when Discord refuses an edit; the next
+    /// upload pass edits what is left. Customer Deliveries only: a Supplier
+    /// Receipt's labels stay the date alone.
+    pub fn set_delivery_details(
+        &self,
+        key: &DeliveryKey,
+        details: &DeliveryDetails,
+    ) -> Result<(), EngineError> {
+        if self.namespace != UploadNamespace::Customer {
+            return Err(Notice::new(keys::ERROR_SUPPLIER_DETAILS).into());
+        }
+        let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ledger = self.open_ledger()?;
+        let details = details.normalized();
+        ledger
+            .set_delivery_details(&key.customer, key.delivery_date, &details)
+            .map_err(|e| self.ledger_error(&e))?;
+        log::info!(
+            "set the names of {:?} {} to staff {:?}, courier {:?}",
+            key.customer,
+            key.delivery_date,
+            details.responsible_staff,
+            details.courier
+        );
+        self.update_labels(&ledger, key)
+            .map_err(|error| EngineError {
+                delivery: Some(key.clone()),
+                ..error
+            })
+            .inspect_err(|error| log::warn!("label edit stopped: {error}"))
+    }
+
+    fn current_details(
+        &self,
+        ledger: &UploadLedger,
+        customer: &str,
+        date: Date,
+    ) -> Result<DeliveryDetails, EngineError> {
+        if self.namespace != UploadNamespace::Customer {
+            return Ok(DeliveryDetails::default());
+        }
+        ledger
+            .delivery_details(customer, date)
+            .map_err(|e| self.ledger_error(&e))
+    }
+
+    /// Edits each message of the Delivery whose label shows other names than
+    /// the current ones. A message deleted in Discord is left alone.
+    fn update_labels(&self, ledger: &UploadLedger, key: &DeliveryKey) -> Result<(), EngineError> {
+        let details = self.current_details(ledger, &key.customer, key.delivery_date)?;
+        let label = message_label(key.delivery_date, &details);
+        let messages = ledger
+            .delivery_messages(&key.customer, key.delivery_date)
+            .map_err(|e| self.ledger_error(&e))?;
+        for message in messages.into_iter().filter(|m| m.shown != details) {
+            let edited = self
+                .forum
+                .edit_message(&message.post, &message.message, &label)?;
+            if edited.is_none() {
+                log::warn!(
+                    "message {} of {:?} {} is gone from Discord; its label was not edited",
+                    message.message.0,
+                    key.customer,
+                    key.delivery_date
+                );
+            } else {
+                log::info!(
+                    "edited the label of message {} of {:?} {}",
+                    message.message.0,
+                    key.customer,
+                    key.delivery_date
+                );
+            }
+            ledger
+                .record_message_details(&message.message, &details)
+                .map_err(|e| self.ledger_error(&e))?;
+        }
+        Ok(())
+    }
+
+    /// After a pass: edits the labels an earlier name change could not, as
+    /// far as Discord lets it. Failures are logged and tried again next pass.
+    fn update_stale_labels(&self) {
+        if self.namespace != UploadNamespace::Customer {
+            return;
+        }
+        let _one_pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        let result = self.open_ledger().and_then(|ledger| {
+            let stale = ledger
+                .deliveries_with_stale_labels()
+                .map_err(|e| self.ledger_error(&e))?;
+            for (customer, delivery_date) in stale {
+                let key = DeliveryKey {
+                    customer,
+                    delivery_date,
+                };
+                self.update_labels(&ledger, &key)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            log::warn!("label edits stopped, retried next pass: {error}");
+        }
     }
 
     /// Resolves an archive post by exact title, creating it only when absent.
@@ -948,6 +1078,22 @@ fn hash_photos(folder: &DeliveryFolder) -> Result<Vec<HashedPhoto>, EngineError>
             })
         })
         .collect()
+}
+
+/// The label of a Delivery's messages: the Indonesian Delivery Date, then a
+/// line for each name that is set. Always Indonesian, whatever the window's
+/// language.
+pub fn message_label(delivery_date: Date, details: &DeliveryDetails) -> String {
+    let mut label = indonesian_date::format(delivery_date);
+    if let Some(staff) = &details.responsible_staff {
+        label.push_str("\nPenanggung jawab: ");
+        label.push_str(staff);
+    }
+    if let Some(courier) = &details.courier {
+        label.push_str("\nKurir: ");
+        label.push_str(courier);
+    }
+    label
 }
 
 /// Case- and whitespace-insensitive Customer similarity key used for identity warnings.

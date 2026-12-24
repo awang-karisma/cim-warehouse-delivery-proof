@@ -12,6 +12,7 @@ use gpui_kit::*;
 use warehouse_delivery_proof::upload_engine::DeliveryKey;
 
 use super::DeliveryRow;
+use super::details_editor::DeliveryDetailsEditor;
 use super::free_space_view::FreeSpaceView;
 use super::gallery_view::DeliveryGallery;
 use super::table_view::{format_date, open_customer_post, status_tag_kind};
@@ -33,6 +34,8 @@ pub struct DeliveryDetailView {
     free_space: Option<Entity<FreeSpaceView>>,
     /// The photos of this Delivery in Discord; see [`DeliveryGallery`].
     gallery: Option<Entity<DeliveryGallery>>,
+    /// Responsible Staff and Courier; Customer Deliveries only.
+    details: Option<Entity<DeliveryDetailsEditor>>,
 }
 
 impl EventEmitter<DetailEvent> for DeliveryDetailView {}
@@ -53,6 +56,7 @@ impl DeliveryDetailView {
             supplier,
             free_space: None,
             gallery: None,
+            details: None,
         }
     }
 
@@ -67,6 +71,21 @@ impl DeliveryDetailView {
         let key = self.key.clone();
         self.gallery = Some(cx.new(|cx| DeliveryGallery::new(key, make_engine, cx)));
         self
+    }
+
+    /// Adds the Responsible Staff and Courier section. Supplier Receipts
+    /// have no such names.
+    pub fn add_details_editor(
+        &mut self,
+        make_engine: crate::upload_now_view::MakeEngine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.supplier {
+            return;
+        }
+        let key = self.key.clone();
+        self.details = Some(cx.new(|cx| DeliveryDetailsEditor::new(key, make_engine, window, cx)));
     }
 
     /// Takes this Delivery's row from a new scan.
@@ -181,5 +200,6 @@ impl Render for DeliveryDetailView {
             .child(div().child(link))
             .children(self.free_space.clone())
             .children(self.gallery.clone())
+            .children(self.details.clone())
     }
 }

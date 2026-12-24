@@ -35,6 +35,8 @@ const API_BASE: &str = "https://discord.com/api/v10";
 const UNKNOWN_MESSAGE: i64 = 10008;
 /// Hosts Discord serves attachments from.
 const ATTACHMENT_HOSTS: [&str; 2] = ["cdn.discordapp.com", "media.discordapp.net"];
+/// Discord's JSON error code for an edit in an archived thread.
+const THREAD_ARCHIVED: i64 = 50083;
 const MAX_RATE_LIMIT_RETRIES: u32 = 5;
 /// A longer wait than this is reported as unavailable rather than slept through.
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
@@ -184,6 +186,13 @@ impl std::fmt::Debug for DiscordProofForum {
     }
 }
 
+/// What Discord answered a request: its JSON, or an error code the caller
+/// asked to handle itself.
+enum Answer {
+    Json(Value),
+    Refused(i64),
+}
+
 enum Body {
     Empty,
     Json(Value),
@@ -244,6 +253,23 @@ impl DiscordProofForum {
     /// Sends one API request with the rate-limit, retry and error-mapping
     /// rules (see the module docs). `Ok(Value::Null)` for an unknown message.
     fn send(&self, method: Method, path: &str, body: Body) -> Result<Value, ProofForumError> {
+        match self.send_or_refusal(method, path, body, &[])? {
+            Answer::Json(json) => Ok(json),
+            Answer::Refused(code) => Err(ProofForumError::Unexpected(format!(
+                "Discord error code {code}"
+            ))),
+        }
+    }
+
+    /// [`Self::send`], except that an HTTP 400 carrying one of the Discord
+    /// error codes in `expected` is answered as [`Answer::Refused`].
+    fn send_or_refusal(
+        &self,
+        method: Method,
+        path: &str,
+        body: Body,
+        expected: &[i64],
+    ) -> Result<Answer, ProofForumError> {
         let (content_type, body) = body.encode();
         let mut headers = vec![("Authorization", format!("Bot {}", self.token))];
         if let Some(content_type) = content_type {
@@ -297,9 +323,13 @@ impl DiscordProofForum {
                 continue;
             }
             let message = json["message"].as_str().unwrap_or("");
+            let code = json["code"].as_i64();
             return match status {
-                200..=299 => Ok(json),
-                404 if json["code"].as_i64() == Some(UNKNOWN_MESSAGE) => Ok(Value::Null),
+                200..=299 => Ok(Answer::Json(json)),
+                404 if code == Some(UNKNOWN_MESSAGE) => Ok(Answer::Json(Value::Null)),
+                400 if let Some(code) = code.filter(|c| expected.contains(c)) => {
+                    Ok(Answer::Refused(code))
+                }
                 401 | 403 | 404 => {
                     log::error!("Discord answered HTTP {status} on {method} {path}: {message}");
                     Err(match status {
@@ -406,6 +436,28 @@ fn customer_post(thread: &Value) -> Result<CustomerPost, ProofForumError> {
             .as_bool()
             .unwrap_or(false),
     })
+}
+
+/// A message as Discord returned it; `None` for an unknown message.
+fn fetched_message(json: &Value) -> Result<Option<FetchedMessage>, ProofForumError> {
+    if json.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(FetchedMessage {
+        id: MessageId(string_field(json, "id")?),
+        label: json["content"].as_str().unwrap_or_default().to_owned(),
+        attachments: array(json, "attachments")?
+            .iter()
+            .map(|a| {
+                Ok(FetchedAttachment {
+                    id: AttachmentId(string_field(a, "id")?),
+                    file_name: string_field(a, "filename")?,
+                    size: a["size"].as_u64().unwrap_or_default(),
+                    url: string_field(a, "url")?,
+                })
+            })
+            .collect::<Result<_, ProofForumError>>()?,
+    }))
 }
 
 fn string_field(value: &Value, field: &str) -> Result<String, ProofForumError> {
@@ -798,24 +850,31 @@ impl ProofForum for DiscordProofForum {
             &format!("/channels/{}/messages/{}", post.0, message.0),
             Body::Empty,
         )?;
-        if json.is_null() {
-            return Ok(None);
-        }
-        Ok(Some(FetchedMessage {
-            id: MessageId(string_field(&json, "id")?),
-            label: json["content"].as_str().unwrap_or_default().to_owned(),
-            attachments: array(&json, "attachments")?
-                .iter()
-                .map(|a| {
-                    Ok(FetchedAttachment {
-                        id: AttachmentId(string_field(a, "id")?),
-                        file_name: string_field(a, "filename")?,
-                        size: a["size"].as_u64().unwrap_or_default(),
-                        url: string_field(a, "url")?,
-                    })
-                })
-                .collect::<Result<_, ProofForumError>>()?,
-        }))
+        fetched_message(&json)
+    }
+
+    fn edit_message(
+        &self,
+        post: &CustomerPostId,
+        message: &MessageId,
+        label: &str,
+    ) -> Result<Option<FetchedMessage>, ProofForumError> {
+        let path = format!("/channels/{}/messages/{}", post.0, message.0);
+        let edit = || Body::Json(json!({ "content": label, "allowed_mentions": { "parse": [] } }));
+        let json = match self.send_or_refusal(Method::PATCH, &path, edit(), &[THREAD_ARCHIVED])? {
+            Answer::Json(json) => json,
+            Answer::Refused(_) => {
+                // Discord refuses edits in an archived post: reopen it (as a
+                // new message would), then edit.
+                self.send(
+                    Method::PATCH,
+                    &format!("/channels/{}", post.0),
+                    Body::Json(json!({ "archived": false })),
+                )?;
+                self.send(Method::PATCH, &path, edit())?
+            }
+        };
+        fetched_message(&json)
     }
 
     /// Reads the server's boost tier: 10 MiB uploads, 50 MiB from tier 2,

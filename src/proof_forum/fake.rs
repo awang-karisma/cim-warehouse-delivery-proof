@@ -191,6 +191,23 @@ fn attachment_url(attachment: &FakeAttachment, generation: u64) -> String {
     )
 }
 
+fn fetched(message: &FakeMessage, generation: u64) -> FetchedMessage {
+    FetchedMessage {
+        id: message.id.clone(),
+        label: message.label.clone(),
+        attachments: message
+            .attachments
+            .iter()
+            .map(|a| FetchedAttachment {
+                id: a.id.clone(),
+                file_name: a.file_name.clone(),
+                size: a.bytes.len() as u64,
+                url: attachment_url(a, generation),
+            })
+            .collect(),
+    }
+}
+
 impl ProofForum for FakeProofForum {
     fn list_customer_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
         let mut state = self.state();
@@ -311,20 +328,27 @@ impl ProofForum for FakeProofForum {
             .messages
             .iter()
             .find(|m| &m.id == message)
-            .map(|m| FetchedMessage {
-                id: m.id.clone(),
-                label: m.label.clone(),
-                attachments: m
-                    .attachments
-                    .iter()
-                    .map(|a| FetchedAttachment {
-                        id: a.id.clone(),
-                        file_name: a.file_name.clone(),
-                        size: a.bytes.len() as u64,
-                        url: attachment_url(a, generation),
-                    })
-                    .collect(),
-            }))
+            .map(|m| fetched(m, generation)))
+    }
+
+    fn edit_message(
+        &self,
+        post: &CustomerPostId,
+        message: &MessageId,
+        label: &str,
+    ) -> Result<Option<FetchedMessage>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        let generation = state.url_generation;
+        let post = state.post_mut(post)?;
+        let Some(found) = post.messages.iter_mut().find(|m| &m.id == message) else {
+            return Ok(None);
+        };
+        found.label = label.to_owned();
+        let edited = fetched(found, generation);
+        // Like the Discord adapter, which reopens an archived post to edit in it.
+        post.archived = false;
+        Ok(Some(edited))
     }
 
     fn upload_limits(&self) -> UploadLimits {
