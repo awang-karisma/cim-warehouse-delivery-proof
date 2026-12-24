@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use warehouse_delivery_proof::clock::FixedClock;
 use warehouse_delivery_proof::notice::keys;
 use warehouse_delivery_proof::proof_forum::fake::{FakeCustomerPost, FakeProofForum};
-use warehouse_delivery_proof::proof_forum::{ProofForum, ProofForumError};
+use warehouse_delivery_proof::proof_forum::{ProofForum, ProofForumError, UploadLimits};
 use warehouse_delivery_proof::upload_engine::{DeliveryKey, UploadEngine};
 
 struct World {
@@ -1245,4 +1245,102 @@ fn a_failure_outside_any_delivery_names_none() {
     );
 
     assert_eq!(engine.upload_pass().unwrap_err().delivery(), None);
+}
+
+#[test]
+fn a_delivery_over_the_message_size_limit_is_split_into_messages_with_the_same_label() {
+    let world = World::new();
+    world.forum.set_upload_limits(UploadLimits {
+        max_attachments: 10,
+        max_bytes: 1000,
+    });
+    for n in 1..=3u8 {
+        world.put_bytes(
+            &format!("Puskesmas Ubung/2026-12-17/IMG_000{n}.jpg"),
+            &[n; 400],
+        );
+    }
+
+    world.engine().upload_pass().unwrap();
+
+    let messages = world.photo_messages("Puskesmas Ubung");
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .all(|(label, _)| label == "17 Desember 2026")
+    );
+    assert_eq!(
+        messages.iter().map(|(_, names)| names.len()).sum::<usize>(),
+        3
+    );
+    assert!(messages.iter().all(|(_, names)| names.len() <= 2));
+}
+
+#[test]
+fn an_oversized_photo_is_downscaled_to_fit_and_the_original_is_untouched() {
+    let world = World::new();
+    let limit = 150_000;
+    world.forum.set_upload_limits(UploadLimits {
+        max_attachments: 10,
+        max_bytes: limit,
+    });
+    let original = noisy_jpeg(1200, 900);
+    assert!(original.len() as u64 > limit, "fixture must be oversized");
+    world.put_bytes("Puskesmas Ubung/2026-12-17/IMG_0001.jpg", &original);
+
+    world.engine().upload_pass().unwrap();
+
+    let post = world.post("Puskesmas Ubung");
+    let attachment = &post.messages[1].attachments[0];
+    assert!(attachment.bytes.len() as u64 <= limit);
+    assert_eq!(attachment.file_name, "IMG_0001.jpg");
+    assert_eq!(
+        image::guess_format(&attachment.bytes).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    image::load_from_memory(&attachment.bytes).unwrap();
+    assert_eq!(
+        fs::read(
+            world
+                .proof_folder
+                .path()
+                .join("Puskesmas Ubung/2026-12-17/IMG_0001.jpg")
+        )
+        .unwrap(),
+        original
+    );
+}
+
+#[test]
+fn renaming_an_uploaded_photo_does_not_upload_it_again() {
+    let world = World::new();
+    let photo = world.put("Puskesmas Ubung/2026-12-17/IMG_0001.jpg", "red-8x6.jpg");
+    world.engine().upload_pass().unwrap();
+
+    fs::rename(&photo, photo.with_file_name("renamed.jpg")).unwrap();
+    let report = world.engine().upload_pass().unwrap();
+
+    assert_eq!(report.uploaded_photos, 0);
+    assert_eq!(world.attachment_count(), 1);
+    assert_eq!(world.photo_messages("Puskesmas Ubung").len(), 1);
+}
+
+/// A JPEG of pseudo-random noise: big for its dimensions.
+fn noisy_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let image = image::RgbImage::from_fn(width, height, |_, _| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        image::Rgb([state as u8, (state >> 8) as u8, (state >> 16) as u8])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    bytes
 }

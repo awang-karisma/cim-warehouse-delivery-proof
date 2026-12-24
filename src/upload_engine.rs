@@ -18,12 +18,10 @@ use crate::notice::{Notice, keys};
 use crate::photo_preparation::{self, PrepareError};
 use crate::proof_folder::{self, DeliveryFolder};
 pub use crate::proof_folder::{UnplacedPhoto, UnplacedReason};
-use crate::proof_forum::{CustomerPost, CustomerPostId, ProofForum, ProofForumError};
+use crate::proof_forum::{
+    CustomerPost, CustomerPostId, PhotoAttachment, ProofForum, ProofForumError,
+};
 use crate::upload_ledger::{UploadLedger, UploadNamespace, UploadedPhoto};
-
-/// Discord's limit on attachments per message. Splitting by total size too
-/// is ticket 05.
-const MAX_PHOTOS_PER_MESSAGE: usize = 10;
 
 /// Names one Delivery: all deliveries to one Customer on one Delivery Date.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -426,65 +424,60 @@ impl UploadEngine {
             let label = indonesian_date::format(folder.delivery_date);
             let mut post: Option<CustomerPostId> = None;
             let mut uploaded_any = false;
-            for batch in pending.chunks(MAX_PHOTOS_PER_MESSAGE) {
-                let mut attachments = Vec::new();
-                let mut prepared = Vec::new();
-                for photo in batch {
-                    match photo_preparation::prepare(&photo.path) {
-                        Ok(attachment) => {
-                            attachments.push(attachment);
-                            prepared.push(photo);
-                        }
-                        Err(PrepareError::Unreadable(error)) => {
-                            return Err(EngineError::io(
-                                keys::ERROR_PHOTO_UNREADABLE,
-                                &photo.path,
-                                &error,
-                            ));
-                        }
-                        Err(PrepareError::Unconvertible(error)) => report.photo_errors.push(
+            let limits = self.forum.upload_limits();
+            // Photos are prepared one at a time and posted as soon as the next
+            // one wouldn't fit, so a big Delivery never sits in memory whole.
+            let mut batch: Vec<(&HashedPhoto, PhotoAttachment)> = Vec::new();
+            let mut batch_bytes = 0u64;
+            for photo in &pending {
+                let attachment = match photo_preparation::prepare(&photo.path, limits.max_bytes) {
+                    Ok(attachment) => attachment,
+                    Err(PrepareError::Unreadable(error)) => {
+                        return Err(EngineError::io(
+                            keys::ERROR_PHOTO_UNREADABLE,
+                            &photo.path,
+                            &error,
+                        ));
+                    }
+                    Err(error) => {
+                        report.photo_errors.push(
                             Notice::new(keys::ERROR_PHOTO_UNCONVERTIBLE)
                                 .arg("path", photo.path.display())
                                 .arg("detail", error),
-                        ),
-                    }
-                }
-                if attachments.is_empty() {
-                    continue;
-                }
-                let post = match &post {
-                    Some(post) => post.clone(),
-                    None => {
-                        let customer_post =
-                            self.archive_post(&folder.customer, &mut ledger, &mut posts)?;
-                        post = Some(customer_post.clone());
-                        customer_post
+                        );
+                        continue;
                     }
                 };
-                let posted = self.forum.post_message(&post, &label, &attachments)?;
-                let uploaded: Vec<_> = prepared
-                    .iter()
-                    .zip(posted.attachment_ids)
-                    .map(|(photo, attachment_id)| UploadedPhoto {
-                        customer: folder.customer.clone(),
-                        delivery_date: folder.delivery_date,
-                        content_hash: photo.content_hash.clone(),
-                        message_id: posted.message_id.clone(),
-                        attachment_id,
-                        local_path: photo.path.clone(),
-                    })
-                    .collect();
-                ledger
-                    .record_uploaded_in(self.namespace, &uploaded)
-                    .map_err(|error| self.ledger_error(&error))?;
-                log::info!(
-                    "uploaded {} of {:?} {} as message {}",
-                    plural(uploaded.len(), "photo"),
-                    folder.customer,
-                    folder.delivery_date,
-                    posted.message_id.0
-                );
-                report.uploaded_photos += uploaded.len();
+                let size = attachment.bytes.len() as u64;
+                if !batch.is_empty()
+                    && (batch.len() >= limits.max_attachments
+                        || batch_bytes + size > limits.max_bytes)
+                {
+                    self.post_batch(
+                        &folder,
+                        &label,
+                        &mut post,
+                        &mut posts,
+                        &mut ledger,
+                        std::mem::take(&mut batch),
+                        &mut report,
+                    )?;
+                    uploaded_any = true;
+                    batch_bytes = 0;
+                }
+                batch_bytes += size;
+                batch.push((photo, attachment));
+            }
+            if !batch.is_empty() {
+                self.post_batch(
+                    &folder,
+                    &label,
+                    &mut post,
+                    &mut posts,
+                    &mut ledger,
+                    batch,
+                    &mut report,
+                )?;
                 uploaded_any = true;
             }
             if uploaded_any {
@@ -492,6 +485,54 @@ impl UploadEngine {
             }
         }
         Ok(report)
+    }
+
+    /// Posts one message of a Delivery and records its photos as uploaded.
+    #[allow(clippy::too_many_arguments)]
+    fn post_batch(
+        &self,
+        folder: &DeliveryFolder,
+        label: &str,
+        post: &mut Option<CustomerPostId>,
+        posts: &mut Option<Vec<CustomerPost>>,
+        ledger: &mut UploadLedger,
+        batch: Vec<(&HashedPhoto, PhotoAttachment)>,
+        report: &mut UploadPassReport,
+    ) -> Result<(), EngineError> {
+        let post = match post {
+            Some(post) => post.clone(),
+            None => {
+                let customer_post = self.archive_post(&folder.customer, ledger, posts)?;
+                *post = Some(customer_post.clone());
+                customer_post
+            }
+        };
+        let (prepared, attachments): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+        let posted = self.forum.post_message(&post, label, &attachments)?;
+        let uploaded: Vec<_> = prepared
+            .iter()
+            .zip(posted.attachment_ids)
+            .map(|(photo, attachment_id)| UploadedPhoto {
+                customer: folder.customer.clone(),
+                delivery_date: folder.delivery_date,
+                content_hash: photo.content_hash.clone(),
+                message_id: posted.message_id.clone(),
+                attachment_id,
+                local_path: photo.path.clone(),
+            })
+            .collect();
+        ledger
+            .record_uploaded_in(self.namespace, &uploaded)
+            .map_err(|error| self.ledger_error(&error))?;
+        log::info!(
+            "uploaded {} of {:?} {} as message {}",
+            plural(uploaded.len(), "photo"),
+            folder.customer,
+            folder.delivery_date,
+            posted.message_id.0
+        );
+        report.uploaded_photos += uploaded.len();
+        Ok(())
     }
 
     /// Resolves an archive post by exact title, creating it only when absent.

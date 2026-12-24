@@ -14,6 +14,7 @@ use warehouse_delivery_proof::proof_forum::discord::{
 };
 use warehouse_delivery_proof::proof_forum::{
     CustomerPostId, MessageId, PhotoAttachment, ProofForum, ProofForumError, SetupForum,
+    UploadLimits,
 };
 
 const TOKEN: &str = "MTIzNDU2Nzg5MDEyMzQ1Njc4.GabcDE.not-a-real-token-but-shaped-like-one";
@@ -481,4 +482,25 @@ fn an_administrator_ignores_overwrites() {
     let report = permissions_with(ADMINISTRATOR, 0, &[(SERVER, 0, 0, ALL_NEEDED)]);
 
     assert!(report.sufficient(), "{:?}", report.missing);
+}
+
+#[test]
+fn upload_limits_follow_the_servers_boost_tier_and_are_asked_once() {
+    let setup = Setup::new(vec![json_response(
+        serde_json::json!({"id": "1300000000000000000", "premium_tier": 2}),
+    )]);
+
+    let limits = setup.forum.upload_limits();
+
+    assert_eq!(limits.max_attachments, 10);
+    assert!(limits.max_bytes > 49 * 1024 * 1024 && limits.max_bytes <= 50 * 1024 * 1024);
+    assert_eq!(setup.forum.upload_limits(), limits);
+    assert_eq!(setup.request_count(), 1);
+}
+
+#[test]
+fn upload_limits_fall_back_to_the_default_when_discord_cant_say() {
+    let setup = Setup::responses(&["403-missing-permissions"]);
+
+    assert_eq!(setup.forum.upload_limits(), UploadLimits::default());
 }

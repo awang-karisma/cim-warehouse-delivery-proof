@@ -6,11 +6,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::{
     AttachmentId, CustomerPost, CustomerPostId, FetchedAttachment, FetchedMessage, MessageId,
-    PhotoAttachment, PostedMessage, ProofForum, ProofForumError, discord_post_url,
+    PhotoAttachment, PostedMessage, ProofForum, ProofForumError, UploadLimits, discord_post_url,
 };
-
-/// Discord's limit on attachments per message.
-pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 10;
 
 /// The made-up Discord server the fake's Proof Forum is on, for its
 /// Customer Post links.
@@ -46,6 +43,7 @@ struct State {
     fail_next_post_message: Option<ProofForumError>,
     /// Calls to let through, then the error the next call fails with.
     fail_after: Option<(usize, ProofForumError)>,
+    limits: UploadLimits,
 }
 
 impl State {
@@ -113,6 +111,11 @@ impl FakeProofForum {
         if let Ok(post) = self.state().post_mut(post) {
             post.messages.retain(|m| &m.id != message);
         }
+    }
+
+    /// Changes what one message may carry; `post_message` enforces it.
+    pub fn set_upload_limits(&self, limits: UploadLimits) {
+        self.state().limits = limits;
     }
 
     /// Makes the next `post_message` call fail with `error`, posting nothing.
@@ -195,10 +198,19 @@ impl ProofForum for FakeProofForum {
         if let Some(error) = state.fail_next_post_message.take() {
             return Err(error);
         }
-        if photos.len() > MAX_ATTACHMENTS_PER_MESSAGE {
+        let limits = state.limits;
+        if photos.len() > limits.max_attachments {
             return Err(ProofForumError::Unexpected(format!(
-                "{} attachments, Discord allows {MAX_ATTACHMENTS_PER_MESSAGE}",
-                photos.len()
+                "{} attachments, Discord allows {}",
+                photos.len(),
+                limits.max_attachments
+            )));
+        }
+        let total: u64 = photos.iter().map(|p| p.bytes.len() as u64).sum();
+        if total > limits.max_bytes {
+            return Err(ProofForumError::Unexpected(format!(
+                "{total} bytes of attachments, Discord allows {}",
+                limits.max_bytes
             )));
         }
         state.post_mut(post)?;
@@ -251,6 +263,10 @@ impl ProofForum for FakeProofForum {
                     })
                     .collect(),
             }))
+    }
+
+    fn upload_limits(&self) -> UploadLimits {
+        self.state().limits
     }
 
     fn customer_post_url(&self, post: &CustomerPostId) -> String {

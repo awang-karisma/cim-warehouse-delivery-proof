@@ -27,7 +27,7 @@ use ureq::http::{Method, Request};
 use super::{
     AttachmentId, BotIdentity, CustomerPost, CustomerPostId, DiscordCategory, DiscordServer,
     FetchedAttachment, FetchedMessage, MessageId, PermissionReport, PhotoAttachment, PostedMessage,
-    ProofForum, ProofForumCandidate, ProofForumError, SetupForum, discord_post_url,
+    ProofForum, ProofForumCandidate, ProofForumError, SetupForum, UploadLimits, discord_post_url,
 };
 
 const API_BASE: &str = "https://discord.com/api/v10";
@@ -168,6 +168,8 @@ pub struct DiscordProofForum {
     supplier_proof_forum_id: Option<String>,
     /// An exhausted rate-limit bucket: no request before this instant.
     resume_at: Mutex<Option<Instant>>,
+    /// What one message may carry, asked of Discord once.
+    limits: Mutex<Option<UploadLimits>>,
 }
 
 // Hand-written so the bot token never reaches a log or a test failure.
@@ -213,6 +215,7 @@ impl DiscordProofForum {
             proof_forum_id: proof_forum_id.trim().to_owned(),
             supplier_proof_forum_id: None,
             resume_at: Mutex::new(None),
+            limits: Mutex::new(None),
         }
     }
 
@@ -810,6 +813,31 @@ impl ProofForum for DiscordProofForum {
                 })
                 .collect::<Result<_, ProofForumError>>()?,
         }))
+    }
+
+    /// Reads the server's boost tier: 10 MiB uploads, 50 MiB from tier 2,
+    /// 100 MiB from tier 3. Anything unexpected keeps the default.
+    fn upload_limits(&self) -> UploadLimits {
+        let mut cached = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(limits) = *cached {
+            return limits;
+        }
+        let guild = self.send(
+            Method::GET,
+            &format!("/guilds/{}", self.server_id),
+            Body::Empty,
+        );
+        // Only a real answer is remembered; a failure is asked again next time.
+        let Some(tier) = guild.ok().and_then(|g| g["premium_tier"].as_u64()) else {
+            return UploadLimits::default();
+        };
+        let limits = match tier {
+            3 => UploadLimits::for_total(100 * 1024 * 1024),
+            2 => UploadLimits::for_total(50 * 1024 * 1024),
+            _ => UploadLimits::default(),
+        };
+        *cached = Some(limits);
+        limits
     }
 
     fn customer_post_url(&self, post: &CustomerPostId) -> String {

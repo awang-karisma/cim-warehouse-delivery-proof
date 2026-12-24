@@ -36,6 +36,35 @@ pub struct PhotoAttachment {
     pub bytes: Vec<u8>,
 }
 
+/// What one message may carry: the most attachments and the most attachment
+/// bytes in total. Discord's total depends on the server's boost level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadLimits {
+    pub max_attachments: usize,
+    pub max_bytes: u64,
+}
+
+impl UploadLimits {
+    /// Bytes left for the request's own JSON and framing.
+    const REQUEST_HEADROOM: u64 = 64 * 1024;
+
+    /// Limits for a server that allows `upload_bytes` per upload.
+    pub fn for_total(upload_bytes: u64) -> Self {
+        Self {
+            max_attachments: 10,
+            max_bytes: upload_bytes.saturating_sub(Self::REQUEST_HEADROOM),
+        }
+    }
+}
+
+impl Default for UploadLimits {
+    /// What every Discord server allows: 10 attachments, 10 MiB less room
+    /// for the rest of the request.
+    fn default() -> Self {
+        Self::for_total(10 * 1024 * 1024)
+    }
+}
+
 /// What Discord confirmed for a posted message: its id, and one attachment
 /// id per photo, in the order the photos were given.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +154,12 @@ pub trait ProofForum: Send + Sync {
         post: &CustomerPostId,
         message: &MessageId,
     ) -> Result<Option<FetchedMessage>, ProofForumError>;
+
+    /// What one message may carry, read from Discord where possible. Falls
+    /// back to the limits every server has when Discord can't say.
+    fn upload_limits(&self) -> UploadLimits {
+        UploadLimits::default()
+    }
 
     /// The web address that opens the Customer Post in Discord. Built from
     /// ids alone, with no Discord call.
