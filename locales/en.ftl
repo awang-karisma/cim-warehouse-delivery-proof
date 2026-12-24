@@ -151,6 +151,16 @@ free-space-kept-not-deleted = Kept { $file }: it could not be deleted (it may be
 free-space-size-kb = { $amount } KB
 free-space-size-mb = { $amount } MB
 
+## Delivery gallery
+gallery-title = Photos in Discord
+gallery-loading = Loading photos from Discord…
+gallery-empty = No photos of this delivery have been uploaded yet.
+gallery-missing = Missing in Discord
+gallery-error = The photos could not be loaded from Discord.
+gallery-reload = Reload photos
+gallery-close = Close
+gallery-enlarged = Enlarged photo: { $name }
+
 ## Dates, e.g. "17 December 2026"
 date-long = { $day } { $month } { $year }
 month-january = January

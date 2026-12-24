@@ -235,6 +235,30 @@ fn posting_into_an_archived_customer_post_works(h: &dyn Harness) {
     assert_eq!(fetched.attachments.len(), 1);
 }
 
+fn a_fetched_attachment_downloads_to_the_photo_that_was_posted(h: &dyn Harness) {
+    let post = h
+        .forum()
+        .create_customer_post(&h.title("Toko Download"), "Toko Download")
+        .unwrap();
+    let photos = [photo("IMG_0004.jpg", "red-8x6.jpg")];
+    let posted = h
+        .forum()
+        .post_message(&post.id, "2 Januari 2026", &photos)
+        .unwrap();
+    let fetched = h
+        .forum()
+        .fetch_message(&post.id, &posted.message_id)
+        .unwrap()
+        .expect("posted message exists");
+
+    let bytes = h
+        .forum()
+        .download_attachment(&fetched.attachments[0].url)
+        .unwrap();
+
+    assert_eq!(bytes, Some(photos[0].bytes.clone()));
+}
+
 fn unknown_message_fetches_as_none(h: &dyn Harness) {
     let post = h
         .forum()
@@ -295,6 +319,7 @@ contract!(
     archived_customer_posts_are_listed,
     message_carries_its_label_and_photos_in_order,
     posting_into_an_archived_customer_post_works,
+    a_fetched_attachment_downloads_to_the_photo_that_was_posted,
     unknown_message_fetches_as_none,
     unknown_customer_post_is_not_found,
     customer_post_url_opens_the_post_in_discord,

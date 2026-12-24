@@ -504,3 +504,61 @@ fn upload_limits_fall_back_to_the_default_when_discord_cant_say() {
 
     assert_eq!(setup.forum.upload_limits(), UploadLimits::default());
 }
+
+// ------------------------------------------------------------- attachments
+
+fn bytes_response(status: u16, body: &[u8]) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.to_vec(),
+    }
+}
+
+#[test]
+fn a_fetched_attachment_carries_its_cdn_address() {
+    let setup = Setup::responses(&["200-message"]);
+
+    let fetched = setup.fetch().unwrap().expect("message exists");
+
+    assert!(
+        fetched.attachments[0]
+            .url
+            .starts_with("https://cdn.discordapp.com/attachments/")
+    );
+}
+
+#[test]
+fn downloading_an_attachment_sends_no_bot_token() {
+    let setup = Setup::new(vec![Ok(bytes_response(200, b"jpeg bytes"))]);
+    let url = "https://cdn.discordapp.com/attachments/1/2/a.jpg?ex=1&is=2&hm=3";
+
+    let bytes = setup.forum.download_attachment(url).unwrap();
+
+    assert_eq!(bytes, Some(b"jpeg bytes".to_vec()));
+    let requests = setup.script.requests.lock().unwrap();
+    assert_eq!(requests[0].url, url);
+    assert!(requests[0].headers.is_empty(), "{:?}", requests[0]);
+}
+
+#[test]
+fn an_expired_attachment_address_downloads_as_none() {
+    for status in [403, 404] {
+        let setup = Setup::new(vec![Ok(bytes_response(status, b"expired"))]);
+        let url = "https://cdn.discordapp.com/attachments/1/2/a.jpg";
+        assert_eq!(setup.forum.download_attachment(url).unwrap(), None);
+    }
+}
+
+#[test]
+fn an_address_outside_discords_cdn_is_never_requested() {
+    let setup = Setup::new(vec![]);
+    for url in [
+        "https://example.com/a.jpg",
+        "http://cdn.discordapp.com/a.jpg",
+        "https://cdn.discordapp.com.evil.test/a.jpg",
+    ] {
+        assert!(setup.forum.download_attachment(url).is_err(), "{url}");
+    }
+    assert_eq!(setup.request_count(), 0);
+}

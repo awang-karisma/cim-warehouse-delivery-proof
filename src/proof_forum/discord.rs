@@ -33,6 +33,8 @@ use super::{
 const API_BASE: &str = "https://discord.com/api/v10";
 /// Discord's JSON error code for a message that no longer exists.
 const UNKNOWN_MESSAGE: i64 = 10008;
+/// Hosts Discord serves attachments from.
+const ATTACHMENT_HOSTS: [&str; 2] = ["cdn.discordapp.com", "media.discordapp.net"];
 const MAX_RATE_LIMIT_RETRIES: u32 = 5;
 /// A longer wait than this is reported as unavailable rather than slept through.
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
@@ -809,6 +811,7 @@ impl ProofForum for DiscordProofForum {
                         id: AttachmentId(string_field(a, "id")?),
                         file_name: string_field(a, "filename")?,
                         size: a["size"].as_u64().unwrap_or_default(),
+                        url: string_field(a, "url")?,
                     })
                 })
                 .collect::<Result<_, ProofForumError>>()?,
@@ -838,6 +841,38 @@ impl ProofForum for DiscordProofForum {
         };
         *cached = Some(limits);
         limits
+    }
+
+    fn download_attachment(&self, url: &str) -> Result<Option<Vec<u8>>, ProofForumError> {
+        // The address is signed, so no bot token goes with it, and only
+        // Discord's own CDN is ever asked.
+        let on_cdn = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split(['/', '?']).next())
+            .is_some_and(|host| ATTACHMENT_HOSTS.contains(&host));
+        if !on_cdn {
+            return Err(ProofForumError::Unexpected(
+                "attachment address is not on Discord's CDN".to_owned(),
+            ));
+        }
+        let response = self
+            .transport
+            .send(HttpRequest {
+                method: Method::GET,
+                url: url.to_owned(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .map_err(|error| {
+                ProofForumError::Unavailable(format!("attachment download: {error}"))
+            })?;
+        match response.status {
+            200..=299 => Ok(Some(response.body)),
+            401 | 403 | 404 | 410 => Ok(None),
+            status => Err(ProofForumError::Unavailable(format!(
+                "attachment download answered HTTP {status}"
+            ))),
+        }
     }
 
     fn customer_post_url(&self, post: &CustomerPostId) -> String {

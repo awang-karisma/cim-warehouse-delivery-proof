@@ -35,6 +35,17 @@ pub(crate) struct UploadRecord {
     pub attachment_id: AttachmentId,
 }
 
+/// An uploaded Proof Photo as the ledger lists it for a Delivery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerPhoto {
+    pub message_id: MessageId,
+    pub attachment_id: AttachmentId,
+    pub file_name: String,
+    /// The Customer Post the photo went to; `None` for rows from before
+    /// posts were recorded per photo.
+    pub post_id: Option<CustomerPostId>,
+}
+
 /// Independent upload archives share one SQLite file but never share history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadNamespace {
@@ -419,6 +430,42 @@ impl UploadLedger {
         transaction.commit().map_err(io_error)
     }
 
+    /// The uploaded Proof Photos of one Delivery, in upload order, as the
+    /// gallery needs them to find their Discord messages.
+    pub fn delivery_photos(
+        &self,
+        namespace: UploadNamespace,
+        name: &str,
+        delivery_date: Date,
+    ) -> io::Result<Vec<LedgerPhoto>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT message_id, attachment_id, local_path, post_id FROM uploaded_photos
+                 WHERE namespace = ?1 AND customer = ?2 AND delivery_date = ?3
+                 ORDER BY rowid",
+            )
+            .map_err(io_error)?;
+        let rows = statement
+            .query_map(
+                (namespace.as_str(), name, delivery_date.to_string()),
+                |row| {
+                    let path: String = row.get(2)?;
+                    Ok(LedgerPhoto {
+                        message_id: MessageId(row.get(0)?),
+                        attachment_id: AttachmentId(row.get(1)?),
+                        file_name: Path::new(&path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or(path),
+                        post_id: row.get::<_, Option<String>>(3)?.map(CustomerPostId),
+                    })
+                },
+            )
+            .map_err(io_error)?;
+        rows.collect::<Result<_, _>>().map_err(io_error)
+    }
+
     /// Records photos Discord has confirmed, all or none, in the Customer namespace.
     pub fn record_uploaded(&mut self, photos: &[UploadedPhoto]) -> io::Result<()> {
         self.record_uploaded_in(UploadNamespace::Customer, photos)
@@ -545,6 +592,39 @@ mod tests {
             ledger.supplier_post("Puskesmas Ubung").unwrap(),
             Some(CustomerPostId("20".into()))
         );
+    }
+
+    #[test]
+    fn lists_a_deliverys_uploaded_photos_in_upload_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = UploadLedger::open(&dir.path().join("ledger.sqlite3")).unwrap();
+        ledger
+            .record_customer_post("Puskesmas Ubung", &CustomerPostId("10".into()))
+            .unwrap();
+        let mut second = photo("def");
+        second.attachment_id = AttachmentId("13".into());
+        second.local_path = "Puskesmas Ubung/2026-12-17/b.jpg".into();
+        let mut other_day = photo("ghi");
+        other_day.delivery_date = date(2026, 12, 18);
+        ledger
+            .record_uploaded(&[photo("abc"), second, other_day])
+            .unwrap();
+        ledger
+            .record_uploaded_in(UploadNamespace::Supplier, &[photo("abc")])
+            .unwrap();
+
+        let listed = ledger
+            .delivery_photos(
+                UploadNamespace::Customer,
+                "Puskesmas Ubung",
+                date(2026, 12, 17),
+            )
+            .unwrap();
+        let ids: Vec<_> = listed.iter().map(|p| p.attachment_id.0.as_str()).collect();
+        assert_eq!(ids, ["12", "13"]);
+        assert_eq!(listed[0].message_id, MessageId("11".into()));
+        assert_eq!(listed[0].post_id, Some(CustomerPostId("10".into())));
+        assert_eq!(listed[1].file_name, "b.jpg");
     }
 
     #[test]

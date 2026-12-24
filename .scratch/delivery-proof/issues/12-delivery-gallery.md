@@ -4,10 +4,17 @@
 
 **Blocked by:** 10
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] The gallery shows a thumbnail grid of the Delivery's uploaded photos from Discord, using cached URL images; a click shows a larger view
-- [ ] Expired Discord attachment URLs are refreshed by fetching the message through the Proof Forum port
-- [ ] A photo whose message or attachment no longer exists shows as missing, not as an error dialog
-- [ ] Nothing from the gallery is written into the Proof Folder
-- [ ] Every new piece of UI text exists in both the Indonesian and English catalogs
+- [x] The gallery shows a thumbnail grid of the Delivery's uploaded photos from Discord, using cached URL images; a click shows a larger view
+- [x] Expired Discord attachment URLs are refreshed by fetching the message through the Proof Forum port
+- [x] A photo whose message or attachment no longer exists shows as missing, not as an error dialog
+- [x] Nothing from the gallery is written into the Proof Folder
+- [x] Every new piece of UI text exists in both the Indonesian and English catalogs
+
+## Comments
+
+- Logic is in `src/gallery.rs` (`gallery::load`, tested against `FakeProofForum`); `UploadEngine::delivery_gallery` runs it; the view is `src/deliveries/gallery_view.rs` (`DeliveryGallery`), added to the detail view by `DeliveryDetailView::with_gallery`. Works for Customer and Supplier detail views, since the engine knows its namespace.
+- Photos are not cached on disk: ADR 0002 says the app never downloads photos as files, so downloaded bytes live in memory only (`gallery::ImageCache`, shared for the session) and are decoded by GPUI from memory. Nothing is written anywhere.
+- The Proof Forum port gained `FetchedAttachment::url` and `ProofForum::download_attachment` (Discord adapter: CDN hosts only, no bot token sent). Each load fetches the message first, so the address used is always fresh.
+- Left for a person: look at the gallery in the real window on the office Windows PC (thumbnail grid, click to enlarge, a deleted message showing "Missing in Discord"). Not driven here.

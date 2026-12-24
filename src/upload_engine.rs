@@ -832,6 +832,29 @@ impl UploadEngine {
         (warnings, posts, None)
     }
 
+    /// The Delivery's uploaded Proof Photos as Discord holds them, for the
+    /// gallery. Blocking, and touches nothing in the Proof Folder; see
+    /// [`crate::gallery`].
+    pub fn delivery_gallery(
+        &self,
+        key: &DeliveryKey,
+        cache: &crate::gallery::ImageCache,
+    ) -> Result<Vec<crate::gallery::GalleryPhoto>, EngineError> {
+        let ledger = self.open_ledger()?;
+        crate::gallery::load(
+            self.forum.as_ref(),
+            &ledger,
+            cache,
+            self.namespace,
+            &key.customer,
+            key.delivery_date,
+        )
+        .map_err(|error| match error {
+            crate::gallery::GalleryError::Ledger(error) => self.ledger_error(&error),
+            crate::gallery::GalleryError::Forum(error) => error.into(),
+        })
+    }
+
     fn open_ledger(&self) -> Result<UploadLedger, EngineError> {
         UploadLedger::open(&self.database_path).map_err(|e| self.ledger_error(&e))
     }

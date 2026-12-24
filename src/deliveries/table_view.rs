@@ -644,13 +644,15 @@ impl DeliveriesView {
                 this.scan(cx)
             }),
         );
-        let detail = cx.new(|_| {
-            if self.supplier {
+        let make_engine = self.make_engine.clone();
+        let detail = cx.new(|cx| {
+            let view = if self.supplier {
                 DeliveryDetailView::new_supplier(row)
             } else {
                 DeliveryDetailView::new(row)
-            }
-            .with_free_space(free_space)
+            };
+            view.with_free_space(free_space)
+                .with_gallery(make_engine, cx)
         });
         let subscription = cx.subscribe_in(
             &detail,

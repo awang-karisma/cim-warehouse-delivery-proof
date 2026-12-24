@@ -120,6 +120,16 @@ free-space-kept-not-deleted = { $file } tidak dihapus: file tidak bisa dihapus (
 free-space-size-kb = { $amount } KB
 free-space-size-mb = { $amount } MB
 
+## Galeri pengiriman
+gallery-title = Foto di Discord
+gallery-loading = Memuat foto dari Discord…
+gallery-empty = Belum ada foto pengiriman ini yang diunggah.
+gallery-missing = Hilang di Discord
+gallery-error = Foto tidak dapat dimuat dari Discord.
+gallery-reload = Muat ulang foto
+gallery-close = Tutup
+gallery-enlarged = Foto diperbesar: { $name }
+
 ## Tanggal, mis. "17 Desember 2026"
 date-long = { $day } { $month } { $year }
 month-january = Januari

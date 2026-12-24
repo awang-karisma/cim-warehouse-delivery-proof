@@ -46,6 +46,8 @@ struct State {
     /// Calls to let through, then the error the next call fails with.
     fail_after: Option<(usize, ProofForumError)>,
     limits: UploadLimits,
+    /// Attachment addresses carry this; bumping it expires the older ones.
+    url_generation: u64,
 }
 
 impl State {
@@ -143,6 +145,26 @@ impl FakeProofForum {
         }
     }
 
+    /// Expires every attachment address handed out so far, as Discord does
+    /// after a while; fetching the message again gives a fresh one.
+    pub fn expire_attachment_urls(&self) {
+        self.state().url_generation += 1;
+    }
+
+    /// Deletes one attachment from a message, as a moderator could.
+    pub fn delete_attachment(
+        &self,
+        post: &CustomerPostId,
+        message: &MessageId,
+        attachment: &AttachmentId,
+    ) {
+        if let Ok(post) = self.state().post_mut(post)
+            && let Some(message) = post.messages.iter_mut().find(|m| &m.id == message)
+        {
+            message.attachments.retain(|a| &a.id != attachment);
+        }
+    }
+
     /// Makes the next `post_message` call fail with `error`, posting nothing.
     pub fn fail_next_post_message(&self, error: ProofForumError) {
         self.state().fail_next_post_message = Some(error);
@@ -158,6 +180,15 @@ impl FakeProofForum {
     pub fn fail_after(&self, calls: usize, error: ProofForumError) {
         self.state().fail_after = Some((calls, error));
     }
+}
+
+/// The made-up address of an attachment, valid until the next
+/// [`FakeProofForum::expire_attachment_urls`].
+fn attachment_url(attachment: &FakeAttachment, generation: u64) -> String {
+    format!(
+        "https://cdn.fake.invalid/attachments/{}/{}?v={generation}",
+        attachment.id.0, attachment.file_name
+    )
 }
 
 impl ProofForum for FakeProofForum {
@@ -274,6 +305,7 @@ impl ProofForum for FakeProofForum {
     ) -> Result<Option<FetchedMessage>, ProofForumError> {
         let mut state = self.state();
         state.take_failure()?;
+        let generation = state.url_generation;
         let post = state.post_mut(post)?;
         Ok(post
             .messages
@@ -289,6 +321,7 @@ impl ProofForum for FakeProofForum {
                         id: a.id.clone(),
                         file_name: a.file_name.clone(),
                         size: a.bytes.len() as u64,
+                        url: attachment_url(a, generation),
                     })
                     .collect(),
             }))
@@ -296,6 +329,19 @@ impl ProofForum for FakeProofForum {
 
     fn upload_limits(&self) -> UploadLimits {
         self.state().limits
+    }
+
+    fn download_attachment(&self, url: &str) -> Result<Option<Vec<u8>>, ProofForumError> {
+        let mut state = self.state();
+        state.take_failure()?;
+        let generation = state.url_generation;
+        Ok(state
+            .posts
+            .iter()
+            .flat_map(|p| &p.messages)
+            .flat_map(|m| &m.attachments)
+            .find(|a| attachment_url(a, generation) == url)
+            .map(|a| a.bytes.clone()))
     }
 
     fn customer_post_url(&self, post: &CustomerPostId) -> String {

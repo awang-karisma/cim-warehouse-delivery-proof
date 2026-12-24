@@ -13,9 +13,11 @@ use warehouse_delivery_proof::upload_engine::DeliveryKey;
 
 use super::DeliveryRow;
 use super::free_space_view::FreeSpaceView;
+use super::gallery_view::DeliveryGallery;
 use super::table_view::{format_date, open_customer_post, status_tag_kind};
 use crate::i18n::Message;
 use crate::shell::Translate;
+use crate::upload_now_view::MakeEngine;
 
 pub enum DetailEvent {
     /// Staff want the table back.
@@ -29,6 +31,8 @@ pub struct DeliveryDetailView {
     supplier: bool,
     /// The verify and free space section, when the view has an engine for it.
     free_space: Option<Entity<FreeSpaceView>>,
+    /// The photos of this Delivery in Discord; see [`DeliveryGallery`].
+    gallery: Option<Entity<DeliveryGallery>>,
 }
 
 impl EventEmitter<DetailEvent> for DeliveryDetailView {}
@@ -48,12 +52,20 @@ impl DeliveryDetailView {
             row: Some(row),
             supplier,
             free_space: None,
+            gallery: None,
         }
     }
 
     /// Adds the verify and free space section.
     pub fn with_free_space(mut self, free_space: Entity<FreeSpaceView>) -> Self {
         self.free_space = Some(free_space);
+        self
+    }
+
+    /// Adds the photo gallery, loaded through the engines `make_engine` builds.
+    pub fn with_gallery(mut self, make_engine: MakeEngine, cx: &mut Context<Self>) -> Self {
+        let key = self.key.clone();
+        self.gallery = Some(cx.new(|cx| DeliveryGallery::new(key, make_engine, cx)));
         self
     }
 
@@ -168,5 +180,6 @@ impl Render for DeliveryDetailView {
             .children(error)
             .child(div().child(link))
             .children(self.free_space.clone())
+            .children(self.gallery.clone())
     }
 }

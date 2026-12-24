@@ -6,6 +6,7 @@ pub mod clock;
 pub mod credentials;
 mod customer_identity;
 pub mod database;
+pub mod gallery;
 pub mod heic;
 pub mod indonesian_date;
 pub mod notice;

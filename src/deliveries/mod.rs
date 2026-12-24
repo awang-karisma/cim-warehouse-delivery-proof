@@ -7,6 +7,7 @@
 
 pub mod detail_view;
 pub mod free_space_view;
+pub mod gallery_view;
 pub mod table_view;
 
 use std::cmp::Ordering;

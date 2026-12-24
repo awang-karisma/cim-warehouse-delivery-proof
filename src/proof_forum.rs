@@ -86,6 +86,9 @@ pub struct FetchedAttachment {
     pub id: AttachmentId,
     pub file_name: String,
     pub size: u64,
+    /// Where Discord serves the photo. The address is signed and expires, so
+    /// fetch the message again for a fresh one rather than storing it.
+    pub url: String,
 }
 
 /// Why a Proof Forum operation failed. Auth, permission and missing-forum
@@ -159,6 +162,15 @@ pub trait ProofForum: Send + Sync {
     /// back to the limits every server has when Discord can't say.
     fn upload_limits(&self) -> UploadLimits {
         UploadLimits::default()
+    }
+
+    /// The bytes behind a [`FetchedAttachment::url`], for showing the photo in
+    /// the app. `None` if Discord no longer serves it (expired address or
+    /// deleted attachment). Never saved as a file (ADR 0002).
+    fn download_attachment(&self, _url: &str) -> Result<Option<Vec<u8>>, ProofForumError> {
+        Err(ProofForumError::Unexpected(
+            "this Proof Forum cannot download attachments".to_owned(),
+        ))
     }
 
     /// The web address that opens the Customer Post in Discord. Built from
