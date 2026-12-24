@@ -21,6 +21,6 @@ The wizard is `SetupView` in `src/setup.rs`: `Step` and `advance` (plain functio
 Checked in the real window (1366 × 768, fresh config folder, live test bot): the stepper, the Server and Proof Forum pickers showing names, the ids behind "Show IDs", the permission check and the optional Supplier step all work. The live `tests/setup_contract.rs` passes.
 
 Left for a person:
-- [ ] "Simpan dan mulai" lands on Foto Masuk: `Page::START` is tested, but on the dev machine (no desktop keyring) the main window spins at start once a config exists, so the landing was not seen on screen. Check it on a machine with a keyring.
+- [ ] "Simpan dan mulai" lands on Foto Masuk: `Page::START` is tested, but the landing was not seen on screen. The main window spun before it showed once a config existed; that was not the keyring but `MainWindow`'s Shell observer waking itself through `global_mut`, now fixed in `src/shell/main_window.rs`. Check the landing in the real window.
 - [ ] The Proof Folder and Supplier Folder buttons open the OS folder dialog, which the headless check did not drive.
 - [ ] The current step and the finished steps share one colour in the dark theme (GPUI Kit stepper); say if the current step needs a stronger accent.
