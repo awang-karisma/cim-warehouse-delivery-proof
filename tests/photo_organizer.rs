@@ -1509,6 +1509,17 @@ fn settings_reject_intake_inside_proof_and_holding_inside_intake() {
 }
 
 #[test]
+fn validates_a_canonical_intake_with_no_review_folder() {
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    fs::create_dir(&intake).unwrap();
+    // Windows canonicalization gives this path a verbatim drive prefix.
+    settings.photo_intake.intake_folder = Some(fs::canonicalize(intake).unwrap());
+    settings.photo_intake.holding_folder = None;
+    photo_organizer::validate_folders(&settings).unwrap();
+}
+
+#[test]
 fn settings_reject_unsafe_folder_pairs_before_directories_exist() {
     let (temp, mut settings) = fixture();
     let base = temp.path();

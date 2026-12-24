@@ -1543,6 +1543,8 @@ fn prospective_path(path: &Path) -> Result<PathBuf, Notice> {
     let mut result = PathBuf::new();
     for component in absolute.components() {
         match component {
+            // A Windows drive prefix is not a directory until the root follows.
+            Component::Prefix(prefix) => result.push(prefix.as_os_str()),
             Component::CurDir => continue,
             Component::ParentDir => {
                 result.pop();
@@ -1572,9 +1574,15 @@ fn path_contains(parent: &Path, child: &Path) -> Result<bool, Notice> {
     }
     // Windows drive mappings and UNC paths may refer to the same ancestors.
     #[cfg(windows)]
-    for a in parent.ancestors().filter(|path| path.is_dir()) {
+    for a in parent
+        .ancestors()
+        .filter(|path| path.is_absolute() && path.is_dir())
+    {
         let a_id = Handle::from_path(a).map_err(|error| scan_error(a, error))?;
-        for b in child.ancestors().filter(|path| path.is_dir()) {
+        for b in child
+            .ancestors()
+            .filter(|path| path.is_absolute() && path.is_dir())
+        {
             let b_id = Handle::from_path(b).map_err(|error| scan_error(b, error))?;
             if a_id == b_id
                 && child
@@ -1818,7 +1826,12 @@ impl Directory {
         // A mapped Windows drive and a UNC path can name the same directory
         // without sharing a lexical prefix. Compare the ancestor identities.
         #[cfg(windows)]
-        for ancestor in other.path.ancestors().skip(1) {
+        for ancestor in other
+            .path
+            .ancestors()
+            .skip(1)
+            .filter(|path| path.is_absolute())
+        {
             let id = Handle::from_path(ancestor).map_err(|error| scan_error(ancestor, error))?;
             if self.id == id {
                 return Ok(true);
