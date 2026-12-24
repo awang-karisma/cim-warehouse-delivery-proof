@@ -7,8 +7,10 @@
 
 mod attention;
 pub(crate) mod main_window;
+mod page;
 mod tray;
 mod uploads;
+mod window_state;
 
 pub(crate) use uploads::{UploadKind, Uploader, uploader};
 
@@ -16,8 +18,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Global, PromptLevel, QuitMode, SharedString,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Global, PromptLevel, QuitMode, SharedString, TitlebarOptions,
+    Window, WindowOptions,
 };
 
 use crate::build_info::DISPLAY_NAME;
@@ -46,6 +48,7 @@ pub fn run(options: Options) {
             crate::deliveries::table_view::bind_keys(cx);
             gpui_kit::component::set_locale(language.code());
             cx.set_quit_mode(QuitMode::Explicit); // closing the window no longer quits
+            cx.bind_keys(page::key_bindings());
             cx.set_global(I18n(Translator::new(language)));
             cx.set_global(Shell {
                 window: None,
@@ -54,6 +57,7 @@ pub fn run(options: Options) {
                 last_error: None,
                 upload_problems: Default::default(),
                 organizer_attention: false,
+                held_photos: 0,
                 identity_attention: [false; 2],
                 identity_state: Default::default(),
                 attention_scan_running: false,
@@ -61,7 +65,13 @@ pub fn run(options: Options) {
                 organizer_revision: 0,
                 notification_gate: attention::NotificationGate::default(),
                 pending_modal: attention::PendingModal::default(),
+                window_state: Default::default(),
             });
+            cx.on_app_quit(|cx| {
+                window_state::save_now(cx);
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, closed| {
                 let shell = cx.global_mut::<Shell>();
                 if shell.window.is_some_and(|w| w.window_id() == closed) {
@@ -108,6 +118,8 @@ struct Shell {
     /// window and the tray tooltip until a pass of that archive succeeds.
     upload_problems: uploads::UploadProblems,
     organizer_attention: bool,
+    /// Held photos waiting for staff, for the Perlu Perhatian count.
+    held_photos: usize,
     /// Customer and Supplier identity attention, indexed by
     /// [`UploadKind::index`]; neither affects the other.
     identity_attention: [bool; 2],
@@ -117,6 +129,7 @@ struct Shell {
     organizer_revision: u64,
     notification_gate: attention::NotificationGate,
     pending_modal: attention::PendingModal,
+    window_state: window_state::Tracked,
 }
 
 impl Global for Shell {}
@@ -188,11 +201,28 @@ fn refresh_tray(cx: &mut App) {
     cx.defer(tray::retranslate);
 }
 
+/// Records the organizer's attention after staff acted on it, and recounts
+/// the held photos.
 pub(crate) fn set_organizer_attention(attention: bool, cx: &mut App) {
-    cx.global_mut::<Shell>().organizer_revision += 1;
-    cx.global_mut::<Shell>().organizer_attention = attention;
+    apply_organizer_attention(attention, None, cx);
+    refresh_attention(false, cx);
+}
+
+fn apply_organizer_attention(attention: bool, held_photos: Option<usize>, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    shell.organizer_revision += 1;
+    shell.organizer_attention = attention;
+    if let Some(held_photos) = held_photos {
+        shell.held_photos = held_photos;
+    }
     tray::retranslate(cx);
     cx.refresh_windows();
+}
+
+/// How many Attention Items are waiting, by kind.
+fn attention_summary(cx: &App) -> attention::AttentionSummary {
+    let shell = cx.global::<Shell>();
+    attention::AttentionSummary::new(&shell.identity_state, shell.held_photos)
 }
 
 fn refresh_attention(include_identity: bool, cx: &mut App) {
@@ -210,7 +240,7 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     settings::{Settings, database_path, settings_path},
                     upload_ledger::UploadLedger,
                 };
-                let organizer = (|| -> Result<bool, String> {
+                let organizer = (|| -> Result<(bool, usize), String> {
                     let settings_path = settings_path();
                     let database_path = database_path();
                     let settings = if settings_path.try_exists().map_err(|e| e.to_string())? {
@@ -221,10 +251,13 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     if settings.is_none()
                         && !database_path.try_exists().map_err(|e| e.to_string())?
                     {
-                        return Ok(false);
+                        return Ok((false, 0));
                     }
                     let ledger = UploadLedger::open(&database_path).map_err(|e| e.to_string())?;
-                    attention::organizer_attention(settings.as_ref(), &ledger)
+                    Ok((
+                        attention::organizer_attention(settings.as_ref(), &ledger)?,
+                        attention::held_photo_count(settings.as_ref(), &ledger)?,
+                    ))
                 })();
                 let identity = include_identity.then(|| {
                     let store = warehouse_delivery_proof::credentials::KeyringCredentialStore;
@@ -249,9 +282,9 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
             cx.global_mut::<Shell>().attention_scan_running = false;
             if cx.global::<Shell>().organizer_revision == organizer_revision {
                 match result.0 {
-                    Ok(attention) => {
+                    Ok((attention, held_photos)) => {
                         let new = attention && !cx.global::<Shell>().organizer_attention;
-                        set_organizer_attention(attention, cx);
+                        apply_organizer_attention(attention, Some(held_photos), cx);
                         if new {
                             let message = cx.t("intake-attention-notice");
                             send_attention(message.to_string(), cx);
@@ -259,7 +292,7 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     }
                     Err(error) => {
                         log::warn!("cannot refresh organizer attention: {error}");
-                        set_organizer_attention(true, cx);
+                        apply_organizer_attention(true, None, cx);
                     }
                 }
             }
@@ -279,6 +312,7 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                         shell.identity_attention[index] =
                             shell.identity_state[index].needs_attention();
                         tray::retranslate(cx);
+                        cx.refresh_windows();
                     }
                     Err(error) => update_identity_attention(kind, Err(error), cx),
                 }
@@ -312,6 +346,7 @@ pub(crate) fn update_identity_attention(
     let attention = state.needs_attention();
     cx.global_mut::<Shell>().identity_attention[index] = attention;
     tray::retranslate(cx);
+    cx.refresh_windows();
     if new {
         let message = cx.t(match kind {
             UploadKind::Customer => "identity-attention-notice",
@@ -383,11 +418,7 @@ fn show_window(cx: &mut App) {
             title: Some(DISPLAY_NAME.into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(900.), px(720.)),
-            cx,
-        ))),
+        window_bounds: Some(window_state::opening_bounds(cx)),
         app_id: Some(env!("CARGO_PKG_NAME").to_owned()),
         ..Default::default()
     };
@@ -409,7 +440,7 @@ fn show_window(cx: &mut App) {
             let shell = cx.global_mut::<Shell>();
             shell.opening = false;
             match opened {
-                Ok((handle, _view)) => {
+                Ok((handle, view)) => {
                     shell.window = Some(handle);
                     if let Some(message) = shell.pending_modal.take() {
                         let _ = handle.update(cx, |_, window, cx| {
@@ -423,6 +454,7 @@ fn show_window(cx: &mut App) {
                             ));
                         });
                     }
+                    window_state::track(handle, &view, cx);
                 }
                 Err(err) => eprintln!("cannot open the window: {err:#}"),
             }

@@ -17,7 +17,20 @@ tray-tooltip-idle = { $app }: siaga, menunggu foto baru
 tray-tooltip-uploading = { $app }: mengunggah foto…
 
 ## Main window
-window-close-hint = Menutup jendela ini tidak menghentikan { $app }; aplikasi tetap berjalan di tray. Pilih "{ tray-quit }" di menu tray untuk keluar.
+# Halaman di sidebar, dari atas; Pengaturan ada di bagian bawah sidebar.
+page-attention = Perlu Perhatian
+page-photo-intake = Foto Masuk
+page-deliveries = Pengiriman
+page-supplier-receipts = Penerimaan Barang
+page-settings = Pengaturan
+# Halaman Perlu Perhatian sementara: jumlah per jenis, dengan tombol ke halaman tempat menyelesaikannya.
+attention-none = Tidak ada yang perlu diperhatikan.
+attention-intro = Hal berikut perlu diselesaikan. Untuk sementara, selesaikan di halaman yang ditunjuk.
+attention-identity = { $archive }: { $count } folder perlu diperiksa identitasnya
+attention-similar = { $archive }: { $count } nama mirip dengan postingan yang sudah ada
+attention-check-failed = { $archive }: pemeriksaan identitas gagal; akan dicoba lagi nanti
+attention-held = { $count } foto ditahan dan perlu ditinjau
+attention-open = Buka { $page }
 language-heading = Bahasa
 
 ## About
@@ -207,9 +220,6 @@ setup-category-label = Kategori
 setup-forum-label = Proof Forum
 setup-start-enabled = Mulai bersama komputer: Aktif
 setup-start-disabled = Mulai bersama komputer: Nonaktif
-workspace-deliveries = { deliveries-heading }
-workspace-photo-intake = Foto Masuk
-workspace-settings = { settings-heading }
 
 settings-start-enabled = Mulai bersama komputer: Aktif
 settings-start-disabled = Mulai bersama komputer: Nonaktif
@@ -359,7 +369,6 @@ intake-held-start = Tinjau foto terpilih
 intake-held-empty = Tidak ada foto ditahan untuk ditinjau.
 
 ## Penerimaan Barang (foto tanda terima dari pemasok)
-workspace-supplier-receipts = Penerimaan Barang
 supplier-receipts-heading = Penerimaan Barang
 supplier-upload-heading = Unggah penerimaan
 supplier-upload-button = Unggah penerimaan barang

@@ -38,12 +38,57 @@ impl IdentityState {
     }
 
     pub fn needs_attention(&self) -> bool {
+        self.error || self.identity_problems() > 0 || !self.similar.is_empty()
+    }
+
+    /// Folder identity problems staff must resolve; a rename staff already
+    /// kept is settled.
+    pub fn identity_problems(&self) -> usize {
+        self.identity
+            .iter()
+            .filter(|item| !matches!(item.problem, IdentityProblem::Renamed { kept: true, .. }))
+            .count()
+    }
+
+    pub fn similar_names(&self) -> usize {
+        self.similar.len()
+    }
+
+    /// The last check could not finish (e.g. Discord unreachable).
+    pub fn check_failed(&self) -> bool {
         self.error
-            || self
-                .identity
-                .iter()
-                .any(|item| !matches!(item.problem, IdentityProblem::Renamed { kept: true, .. }))
-            || !self.similar.is_empty()
+    }
+}
+
+/// How many Attention Items of each kind are waiting, for the sidebar's
+/// Perlu Perhatian count. Unplaced Photos are not counted yet: they are only
+/// known from a full folder scan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AttentionSummary {
+    /// Per archive, indexed by [`super::UploadKind::index`].
+    pub identity_problems: [usize; 2],
+    pub similar_names: [usize; 2],
+    /// A check that failed counts as one item, so the count never hides a
+    /// problem the tray already reports.
+    pub check_failed: [bool; 2],
+    pub held_photos: usize,
+}
+
+impl AttentionSummary {
+    pub fn new(identity: &[IdentityState; 2], held_photos: usize) -> Self {
+        Self {
+            identity_problems: identity.each_ref().map(IdentityState::identity_problems),
+            similar_names: identity.each_ref().map(IdentityState::similar_names),
+            check_failed: identity.each_ref().map(IdentityState::check_failed),
+            held_photos,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.identity_problems.iter().sum::<usize>()
+            + self.similar_names.iter().sum::<usize>()
+            + self.check_failed.iter().filter(|failed| **failed).count()
+            + self.held_photos
     }
 }
 
@@ -66,6 +111,25 @@ pub(super) fn organizer_attention(
                 || !draft.groups.is_empty()
                 || !draft.duplicates.is_empty()
         }))
+}
+
+/// Held photos waiting for staff: those the organizer already moved aside and
+/// those held in the open draft.
+pub(super) fn held_photo_count(
+    settings: Option<&warehouse_delivery_proof::settings::Settings>,
+    ledger: &warehouse_delivery_proof::upload_ledger::UploadLedger,
+) -> Result<usize, String> {
+    use warehouse_delivery_proof::photo_organizer::{OrganizationSession, held_photos};
+    let held = held_photos(ledger)
+        .map_err(|error| error.to_string())?
+        .len();
+    let draft = match settings {
+        Some(settings) if settings.photo_intake.intake_folder.is_some() => {
+            OrganizationSession::load_draft(settings, ledger)?
+        }
+        _ => None,
+    };
+    Ok(held + draft.map_or(0, |draft| draft.held.len()))
 }
 
 /// Skip scans for an unconfigured installation, but retain real setup and scan
@@ -250,6 +314,53 @@ mod tests {
         assert!(!state.apply(Ok(scan(vec![]))));
         assert!(!state.needs_attention());
     }
+    #[test]
+    fn attention_count_adds_both_archives_and_held_photos_but_not_settled_renames() {
+        use warehouse_delivery_proof::proof_forum::ProofForumError;
+        let warning = |customer: &str, problem| IdentityWarning {
+            customer: customer.into(),
+            problem,
+            can_restore: true,
+        };
+        let mut customer = scan(vec![
+            warning("A", IdentityProblem::MissingMarker),
+            warning(
+                "B",
+                IdentityProblem::Renamed {
+                    old_name: "Old B".into(),
+                    kept: true,
+                },
+            ),
+        ]);
+        customer.customer_name_warnings.push(CustomerNameWarning {
+            customer: "customer".into(),
+            existing_title: "Customer".into(),
+        });
+        let mut supplier = scan(vec![warning("C", IdentityProblem::MissingMarker)]);
+        supplier.customer_name_warning_error =
+            Some(ProofForumError::Unavailable("offline".into()).into());
+        let mut states = [IdentityState::default(), IdentityState::default()];
+        states[0].apply(Ok(customer));
+        states[1].apply(Ok(supplier));
+
+        let summary = AttentionSummary::new(&states, 3);
+        assert_eq!(
+            summary,
+            AttentionSummary {
+                identity_problems: [1, 1],
+                similar_names: [1, 0],
+                check_failed: [false, true],
+                held_photos: 3,
+            }
+        );
+        assert_eq!(summary.total(), 7);
+        assert_eq!(
+            AttentionSummary::new(&Default::default(), 0).total(),
+            0,
+            "nothing waiting shows no count"
+        );
+    }
+
     #[test]
     fn notifier_result_selects_real_fallback_policy() {
         struct Fake {

@@ -17,7 +17,29 @@ tray-tooltip-idle = { $app }: idle, watching for new photos
 tray-tooltip-uploading = { $app }: uploading photos…
 
 ## Main window
-window-close-hint = Closing this window doesn't stop { $app }; it keeps running in the tray. Choose "{ tray-quit }" in the tray menu to exit.
+# Sidebar pages, top to bottom; Settings sits at the bottom of the sidebar.
+page-attention = Needs attention
+page-photo-intake = Photo Intake
+page-deliveries = Deliveries
+page-supplier-receipts = Supplier Receipts
+page-settings = Settings
+# Interim Needs attention page: counts by kind, with a button to the page where each is resolved.
+attention-none = Nothing needs attention.
+attention-intro = These need resolving. For now, resolve them on the page shown.
+attention-identity = { $archive }: { $count ->
+    [one] one folder needs its identity checked
+   *[other] { $count } folders need their identity checked
+    }
+attention-similar = { $archive }: { $count ->
+    [one] one name is similar to an existing post
+   *[other] { $count } names are similar to existing posts
+    }
+attention-check-failed = { $archive }: the identity check failed; it will be retried
+attention-held = { $count ->
+    [one] One photo is held for review
+   *[other] { $count } photos are held for review
+    }
+attention-open = Open { $page }
 language-heading = Language
 
 ## About
@@ -241,9 +263,6 @@ setup-category-label = Category
 setup-forum-label = Proof Forum
 setup-start-enabled = Start with computer: On
 setup-start-disabled = Start with computer: Off
-workspace-deliveries = { deliveries-heading }
-workspace-photo-intake = Photo Intake
-workspace-settings = { settings-heading }
 
 settings-start-enabled = Start with computer: On
 settings-start-disabled = Start with computer: Off
@@ -396,7 +415,6 @@ intake-held-start = Review selected photos
 intake-held-empty = No held photos to review.
 
 ## Supplier receipts
-workspace-supplier-receipts = Supplier Receipts
 supplier-receipts-heading = Supplier Receipts
 supplier-upload-heading = Supplier upload
 supplier-upload-button = Upload supplier receipts

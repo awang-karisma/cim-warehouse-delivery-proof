@@ -1,7 +1,11 @@
-//! The warehouse workbench: Deliveries, Supplier Receipts, Photo Intake, and Settings.
+//! The warehouse workbench: a sidebar with Perlu Perhatian, Foto Masuk,
+//! Pengiriman and Penerimaan Barang, and Pengaturan at its foot.
 
 use std::sync::Arc;
 
+use super::page::{
+    self, Page, ShowAttention, ShowDeliveries, ShowPhotoIntake, ShowSupplierReceipts,
+};
 use super::{I18n, Shell, Translate};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
 use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage};
@@ -9,51 +13,37 @@ use crate::i18n::{Language, Message};
 use crate::photo_organizer_view::PhotoOrganizerView;
 use crate::supplier_view::SupplierView;
 use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::{ScrollableElement, ScrollbarAxis};
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Selectable, h_flex, v_flex};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarCollapsible, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
+};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Action, AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use warehouse_delivery_proof::settings::Settings;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Workspace {
-    Deliveries,
-    SupplierReceipts,
-    PhotoIntake,
-    Settings,
-}
-
-impl Workspace {
-    const ALL: [Self; 4] = [
-        Self::Deliveries,
-        Self::SupplierReceipts,
-        Self::PhotoIntake,
-        Self::Settings,
-    ];
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Deliveries => "workspace-deliveries",
-            Self::SupplierReceipts => "workspace-supplier-receipts",
-            Self::PhotoIntake => "workspace-photo-intake",
-            Self::Settings => "workspace-settings",
-        }
-    }
-}
 
 pub struct OpenSettings;
 
 impl EventEmitter<OpenSettings> for MainWindow {}
+
+/// The main window: a sidebar of pages beside the content area.
+///
+/// The content column holds, top to bottom, the banners
+/// ([`MainWindow::banners`]) and the current page. The window's last row,
+/// under both the sidebar and the content, is free for a status bar.
 pub(crate) struct MainWindow {
-    workspace: Workspace,
-    workspace_scroll: [ScrollHandle; Workspace::ALL.len()],
+    page: Page,
+    page_scroll: [ScrollHandle; Page::ALL.len()],
+    /// Keeps keyboard focus inside the window so Ctrl+1–4 reach it.
+    focus: FocusHandle,
     upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
     supplier: Entity<SupplierView>,
@@ -76,18 +66,21 @@ impl MainWindow {
         })
         .detach();
         let supplier = cx.new(|cx| SupplierView::new(window, cx));
-        // "Buka Pengaturan" in an empty state switches to the Settings tab.
+        // "Buka Pengaturan" in an empty state opens Pengaturan.
         cx.subscribe(&deliveries, |this, _, _: &OpenSettingsPage, cx| {
-            this.show_settings(cx)
+            this.show(Page::Settings, cx)
         })
         .detach();
         cx.subscribe(&supplier, |this, _, _: &OpenSettingsPage, cx| {
-            this.show_settings(cx)
+            this.show(Page::Settings, cx)
         })
         .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
-            workspace: Workspace::Deliveries,
-            workspace_scroll: Workspace::ALL.map(|_| ScrollHandle::new()),
+            page: Page::START,
+            page_scroll: Page::ALL.map(|_| ScrollHandle::new()),
+            focus,
             upload_now,
             deliveries,
             supplier,
@@ -95,28 +88,136 @@ impl MainWindow {
         }
     }
 
-    fn show_settings(&mut self, cx: &mut Context<Self>) {
-        self.workspace = Workspace::Settings;
-        cx.notify();
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            cx.notify();
+        }
     }
 
-    fn navigation(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TabBar::new("workspace-navigation")
-            .underline()
-            .menu(window.viewport_size().width < px(320.))
-            .selected_index(self.workspace as usize)
-            .w_full()
-            .flex_shrink_0()
-            .px_2()
-            .children(Workspace::ALL.map(|workspace| {
-                Tab::new()
-                    .label(cx.t(workspace.key()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.workspace != workspace {
-                            this.workspace = workspace;
-                            cx.notify();
-                        }
-                    }))
+    fn show_action(&mut self, action: &dyn Action, cx: &mut Context<Self>) {
+        if let Some(page) = Page::for_action(action) {
+            self.show(page, cx);
+        }
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let attention = super::attention_summary(cx).total();
+        let items = Page::SIDEBAR.map(|page| {
+            let item = SidebarMenuItem::new(cx.t(page.key()))
+                .id(page.key())
+                .icon(Icon::new(icon(page)))
+                .active(self.page == page)
+                .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)));
+            // Only Perlu Perhatian shows a count.
+            if page == Page::Attention {
+                item.suffix(move |_, _| Badge::new().count(attention).child(div().size_4()))
+            } else {
+                item
+            }
+        });
+        let settings = Page::Settings;
+        Sidebar::new("sidebar")
+            .collapsible(SidebarCollapsible::None)
+            .w(px(220.))
+            .header(
+                SidebarHeader::new().child(
+                    Label::new(DISPLAY_NAME)
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
+            )
+            .child(SidebarMenu::new().children(items))
+            .footer(
+                SidebarFooter::new()
+                    .selected(self.page == settings)
+                    .justify_start()
+                    .cursor_pointer()
+                    .child(Icon::new(icon(settings)))
+                    .child(Label::new(cx.t(settings.key())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| this.show(settings, cx)),
+                    ),
+            )
+    }
+
+    /// Messages above every page: the last error and why uploads stopped.
+    fn banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let error = cx.global::<Shell>().last_error.clone();
+        let upload_problem = super::upload_problem(cx).map(|problem| {
+            cx.message(&Message::new("upload-stopped").arg("problem", problem.as_ref()))
+        });
+        [error.map(|e| cx.message(&e)), upload_problem]
+            .into_iter()
+            .flatten()
+            .map(|text| {
+                div()
+                    .px_6()
+                    .pt_4()
+                    .child(Label::new(text).text_color(cx.theme().danger))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Until the full Perlu Perhatian page: what is waiting, by kind, with a
+    /// button to the page where staff resolve it today.
+    fn attention_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary = super::attention_summary(cx);
+        if summary.total() == 0 {
+            return v_flex().child(Label::new(cx.t("attention-none")));
+        }
+        let archives = [
+            (super::UploadKind::Customer, Page::Deliveries),
+            (super::UploadKind::Supplier, Page::SupplierReceipts),
+        ];
+        let mut rows: Vec<(Message, Page)> = Vec::new();
+        for (kind, page) in archives {
+            let index = kind.index();
+            let archive = cx.t(page.key());
+            let mut add = |message: Message, count: usize| {
+                if count > 0 {
+                    rows.push((message.arg("archive", archive.as_ref()), page));
+                }
+            };
+            add(
+                Message::new("attention-identity").arg("count", summary.identity_problems[index]),
+                summary.identity_problems[index],
+            );
+            add(
+                Message::new("attention-similar").arg("count", summary.similar_names[index]),
+                summary.similar_names[index],
+            );
+            add(
+                Message::new("attention-check-failed"),
+                usize::from(summary.check_failed[index]),
+            );
+        }
+        if summary.held_photos > 0 {
+            rows.push((
+                Message::new("attention-held").arg("count", summary.held_photos),
+                Page::PhotoIntake,
+            ));
+        }
+        v_flex()
+            .gap_3()
+            .child(Label::new(cx.t("attention-intro")))
+            .children(rows.into_iter().enumerate().map(|(row, (message, page))| {
+                let open = cx.message(
+                    &Message::new("attention-open").arg("page", cx.t(page.key()).as_ref()),
+                );
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(Label::new(cx.message(&message)))
+                    .child(
+                        Button::new(("attention-open", row))
+                            .label(open)
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx))),
+                    )
             }))
     }
 
@@ -232,39 +333,30 @@ fn toggle_start_on_boot() -> Result<(), String> {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = cx.global::<Shell>().last_error.clone();
-        let upload_problem = super::upload_problem(cx).map(|problem| {
-            cx.message(&Message::new("upload-stopped").arg("problem", problem.as_ref()))
-        });
-        let hint = cx.message(&Message::new("window-close-hint").arg("app", DISPLAY_NAME));
-        let page = match self.workspace {
-            Workspace::Deliveries => self.deliveries_page(cx).into_any_element(),
-            Workspace::SupplierReceipts => self.supplier.clone().into_any_element(),
-            Workspace::PhotoIntake => self.photo_organizer.clone().into_any_element(),
-            Workspace::Settings => self.settings_page(cx).into_any_element(),
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match self.page {
+            Page::Attention => self.attention_page(cx).into_any_element(),
+            Page::PhotoIntake => self.photo_organizer.clone().into_any_element(),
+            Page::Deliveries => self.deliveries_page(cx).into_any_element(),
+            Page::SupplierReceipts => self.supplier.clone().into_any_element(),
+            Page::Settings => self.settings_page(cx).into_any_element(),
         };
-        let scroll = &self.workspace_scroll[self.workspace as usize];
+        let scroll = &self.page_scroll[self.page.index()];
         // The viewport scrolls its direct child; give the existing filter row room.
-        let min_width = if matches!(
-            self.workspace,
-            Workspace::Deliveries | Workspace::SupplierReceipts
-        ) {
+        let min_width = if matches!(self.page, Page::Deliveries | Page::SupplierReceipts) {
             px(480.)
         } else {
             px(0.)
         };
-        v_flex()
-            .id("main-window")
-            .size_full()
+        let content = v_flex()
+            .id("content")
+            .flex_1()
             .min_w_0()
-            .min_h_0()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(self.navigation(window, cx))
+            .h_full()
+            .children(self.banners(cx))
             .child(
                 div()
-                    .id(self.workspace.key())
+                    .id(self.page.key())
                     .w_full()
                     .flex_1()
                     .min_w_0()
@@ -272,34 +364,48 @@ impl Render for MainWindow {
                     .overflow_x_scroll()
                     .overflow_y_scroll()
                     .track_scroll(scroll)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w(min_width)
-                            .gap_4()
-                            .p_4()
-                            .children(
-                                error.map(|e| {
-                                    Label::new(cx.message(&e)).text_color(cx.theme().danger)
-                                }),
-                            )
-                            .children(
-                                upload_problem.map(|p| Label::new(p).text_color(cx.theme().danger)),
-                            )
-                            .child(page),
-                    )
+                    .child(v_flex().w_full().min_w(min_width).gap_4().p_6().child(page))
                     .scrollbar(scroll, ScrollbarAxis::Both),
+            );
+        v_flex()
+            .id("main-window")
+            .key_context(page::KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, action: &ShowAttention, _, cx| this.show_action(action, cx)),
             )
+            .on_action(
+                cx.listener(|this, action: &ShowPhotoIntake, _, cx| this.show_action(action, cx)),
+            )
+            .on_action(
+                cx.listener(|this, action: &ShowDeliveries, _, cx| this.show_action(action, cx)),
+            )
+            .on_action(cx.listener(|this, action: &ShowSupplierReceipts, _, cx| {
+                this.show_action(action, cx)
+            }))
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .child(
-                div()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .px_4()
-                    .py_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(hint),
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(content),
             )
+        // A status bar goes here, as the window's last row.
+    }
+}
+
+fn icon(page: Page) -> IconName {
+    match page {
+        Page::Attention => IconName::TriangleAlert,
+        Page::PhotoIntake => IconName::Inbox,
+        Page::Deliveries => IconName::FolderOpen,
+        Page::SupplierReceipts => IconName::Building2,
+        Page::Settings => IconName::Settings,
     }
 }
