@@ -25,8 +25,10 @@ impl Severity {
 /// Severity of a setup wizard status line, by its message key.
 pub fn setup_status(key: &str) -> Severity {
     match key {
-        "setup-token-valid" | "setup-servers-loaded" | "setup-saved" => Severity::Success,
-        "supplier-permissions-checking" => Severity::Info,
+        "setup-token-valid" | "setup-servers-loaded" | "setup-permissions-ok" | "setup-saved" => {
+            Severity::Success
+        }
+        "supplier-permissions-checking" | "setup-checking" => Severity::Info,
         _ => Severity::Error,
     }
 }
@@ -37,7 +39,12 @@ mod tests {
 
     #[test]
     fn success_keys_are_not_errors() {
-        for key in ["setup-token-valid", "setup-servers-loaded", "setup-saved"] {
+        for key in [
+            "setup-token-valid",
+            "setup-servers-loaded",
+            "setup-permissions-ok",
+            "setup-saved",
+        ] {
             assert_eq!(setup_status(key), Severity::Success, "{key}");
         }
     }
