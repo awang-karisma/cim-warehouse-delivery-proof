@@ -1,4 +1,8 @@
-//! Local Customer links and their accidental-edit markers.
+//! Local links between Customer (or Supplier) folders and their Discord
+//! posts, and the folders' accidental-edit markers (`.metadata`). Customer
+//! and Supplier identities follow the same rules in separate tables, chosen
+//! by [`UploadNamespace`], so they never share a link, a rename decision or a
+//! dismissed history.
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -7,6 +11,8 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::upload_ledger::UploadNamespace;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdentityProblem {
@@ -20,6 +26,8 @@ pub enum IdentityProblem {
     Renamed { old_name: String, kept: bool },
 }
 
+/// An identity notice for one folder. `customer` names the Customer, or the
+/// Supplier for the Supplier engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityWarning {
     pub customer: String,
@@ -55,6 +63,41 @@ impl Marker {
 
     fn valid(&self) -> bool {
         self.version == 1 && self.integrity == Self::new(&self.post_id, &self.folder_name).integrity
+    }
+}
+
+/// The tables holding one archive's identity.
+struct Tables {
+    /// Folder ↔ post links: `customer_links` or `supplier_links`.
+    links: &'static str,
+    /// Missing folders staff chose to keep only as history.
+    dismissed: &'static str,
+    dismissed_column: &'static str,
+    /// Name → post: `customer_posts` or `supplier_posts`.
+    posts: &'static str,
+    posts_column: &'static str,
+    /// The `uploaded_photos.namespace` value.
+    namespace: &'static str,
+}
+
+fn tables(namespace: UploadNamespace) -> Tables {
+    match namespace {
+        UploadNamespace::Customer => Tables {
+            links: "customer_links",
+            dismissed: "dismissed_customer_history",
+            dismissed_column: "customer",
+            posts: "customer_posts",
+            posts_column: "customer",
+            namespace: "customer",
+        },
+        UploadNamespace::Supplier => Tables {
+            links: "supplier_links",
+            dismissed: "dismissed_supplier_history",
+            dismissed_column: "supplier",
+            posts: "supplier_posts",
+            posts_column: "supplier",
+            namespace: "supplier",
+        },
     }
 }
 
@@ -96,11 +139,12 @@ struct Link {
     kept_discord_name: Option<String>,
 }
 
-fn links(db: &Connection) -> io::Result<Vec<Link>> {
+fn links(db: &Connection, t: &Tables) -> io::Result<Vec<Link>> {
     let mut stmt = db
-        .prepare(
-            "SELECT post_id, folder_name, marker_written, missing_acknowledged, kept_discord_name FROM customer_links ORDER BY folder_name",
-        )
+        .prepare(&format!(
+            "SELECT post_id, folder_name, marker_written, missing_acknowledged, kept_discord_name FROM {} ORDER BY folder_name",
+            t.links
+        ))
         .map_err(sql)?;
     let rows = stmt
         .query_map([], |r| {
@@ -120,10 +164,12 @@ fn links(db: &Connection) -> io::Result<Vec<Link>> {
 /// The checksum detects accidents, not a person who can modify both files and state.
 pub(crate) fn reconcile(
     db: &Connection,
+    namespace: UploadNamespace,
     root: &Path,
     customers: &[String],
 ) -> io::Result<Vec<IdentityWarning>> {
-    let links = links(db)?;
+    let t = tables(namespace);
+    let links = links(db, &t)?;
     let mut warnings = Vec::new();
     let mut markers = HashMap::new();
     let mut counts = HashMap::<String, usize>::new();
@@ -145,9 +191,16 @@ pub(crate) fn reconcile(
             Err(e) => return Err(e),
         }
     }
-    let mut statement = db.prepare("SELECT customer FROM uploaded_photos WHERE post_id IS NULL UNION SELECT p.customer FROM customer_posts p WHERE NOT EXISTS (SELECT 1 FROM customer_links l WHERE l.post_id = p.post_id)").map_err(sql)?;
+    let mut statement = db
+        .prepare(&format!(
+            "SELECT customer FROM uploaded_photos WHERE namespace = ?1 AND post_id IS NULL UNION SELECT p.{column} FROM {posts} p WHERE NOT EXISTS (SELECT 1 FROM {links} l WHERE l.post_id = p.post_id)",
+            column = t.posts_column,
+            posts = t.posts,
+            links = t.links,
+        ))
+        .map_err(sql)?;
     let historical = statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([t.namespace], |row| row.get::<_, String>(0))
         .map_err(sql)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
@@ -155,7 +208,10 @@ pub(crate) fn reconcile(
     for name in historical {
         let dismissed: bool = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM dismissed_customer_history WHERE customer = ?1)",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE {} = ?1)",
+                    t.dismissed, t.dismissed_column
+                ),
                 [&name],
                 |row| row.get(0),
             )
@@ -191,7 +247,10 @@ pub(crate) fn reconcile(
                 }
                 let existing: Option<String> = db
                     .query_row(
-                        "SELECT post_id FROM customer_posts WHERE customer = ?1",
+                        &format!(
+                            "SELECT post_id FROM {} WHERE {} = ?1",
+                            t.posts, t.posts_column
+                        ),
                         [name],
                         |r| r.get(0),
                     )
@@ -231,9 +290,12 @@ pub(crate) fn reconcile(
                         can_restore: false,
                     });
                 }
-                db.execute("UPDATE customer_links SET folder_name = ?1, marker_written = 1, missing_acknowledged = 0, marker_folder_name = ?3 WHERE post_id = ?2", (name, &marker.post_id, &marker.folder_name)).map_err(sql)?;
+                db.execute(&format!("UPDATE {} SET folder_name = ?1, marker_written = 1, missing_acknowledged = 0, marker_folder_name = ?3 WHERE post_id = ?2", t.links), (name, &marker.post_id, &marker.folder_name)).map_err(sql)?;
                 db.execute(
-                    "INSERT OR IGNORE INTO customer_posts (customer, post_id) VALUES (?1, ?2)",
+                    &format!(
+                        "INSERT OR IGNORE INTO {} ({}, post_id) VALUES (?1, ?2)",
+                        t.posts, t.posts_column
+                    ),
                     (name, &marker.post_id),
                 )
                 .map_err(sql)?;
@@ -254,7 +316,10 @@ pub(crate) fn reconcile(
                     } else {
                         write_marker(root, name, &link.post, false)?;
                         db.execute(
-                            "UPDATE customer_links SET marker_written = 1 WHERE post_id = ?1",
+                            &format!(
+                                "UPDATE {} SET marker_written = 1 WHERE post_id = ?1",
+                                t.links
+                            ),
                             [&link.post],
                         )
                         .map_err(sql)?;
@@ -262,8 +327,11 @@ pub(crate) fn reconcile(
                 } else {
                     let has_history: bool = db
                         .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM customer_posts WHERE customer = ?1 UNION ALL SELECT 1 FROM uploaded_photos WHERE customer = ?1)",
-                            [name],
+                            &format!(
+                                "SELECT EXISTS(SELECT 1 FROM {} WHERE {} = ?1 UNION ALL SELECT 1 FROM uploaded_photos WHERE namespace = ?2 AND customer = ?1)",
+                                t.posts, t.posts_column
+                            ),
+                            (name, t.namespace),
                             |r| r.get(0),
                         )
                         .map_err(sql)?;
@@ -316,33 +384,58 @@ pub(crate) fn reconcile(
     Ok(warnings)
 }
 
-pub(crate) fn remember(db: &Connection, root: &Path, name: &str, post: &str) -> io::Result<()> {
-    db.execute("INSERT INTO customer_links (post_id, folder_name) VALUES (?1, ?2) ON CONFLICT(post_id) DO NOTHING", (post, name)).map_err(sql)?;
+pub(crate) fn remember(
+    db: &Connection,
+    namespace: UploadNamespace,
+    root: &Path,
+    name: &str,
+    post: &str,
+) -> io::Result<()> {
+    let t = tables(namespace);
+    db.execute(
+        &format!(
+            "INSERT INTO {} (post_id, folder_name) VALUES (?1, ?2) ON CONFLICT(post_id) DO NOTHING",
+            t.links
+        ),
+        (post, name),
+    )
+    .map_err(sql)?;
     let linked: String = db
         .query_row(
-            "SELECT folder_name FROM customer_links WHERE post_id = ?1",
+            &format!("SELECT folder_name FROM {} WHERE post_id = ?1", t.links),
             [post],
             |r| r.get(0),
         )
         .map_err(sql)?;
     if linked != name {
         return Err(io::Error::other(
-            "Customer Post is already linked to another folder",
+            "the post is already linked to another folder",
         ));
     }
-    let warnings = reconcile(db, root, &[name.to_owned()])?;
+    let warnings = reconcile(db, namespace, root, &[name.to_owned()])?;
     if warnings.iter().any(|w| {
         w.customer == name && !matches!(w.problem, IdentityProblem::Renamed { kept: true, .. })
     }) {
-        return Err(io::Error::other("Customer marker needs attention"));
+        return Err(io::Error::other(
+            "the folder's identity marker needs attention",
+        ));
     }
     Ok(())
 }
 
-pub(crate) fn restore(db: &Connection, root: &Path, name: &str) -> io::Result<()> {
+pub(crate) fn restore(
+    db: &Connection,
+    namespace: UploadNamespace,
+    root: &Path,
+    name: &str,
+) -> io::Result<()> {
+    let t = tables(namespace);
     let (post, marker_name): (String, Option<String>) = db
         .query_row(
-            "SELECT post_id, marker_folder_name FROM customer_links WHERE folder_name = ?1 AND marker_written = 1",
+            &format!(
+                "SELECT post_id, marker_folder_name FROM {} WHERE folder_name = ?1 AND marker_written = 1",
+                t.links
+            ),
             [name],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -358,21 +451,26 @@ pub(crate) fn restore(db: &Connection, root: &Path, name: &str) -> io::Result<()
 
 pub(crate) fn decide_rename(
     db: &Connection,
+    namespace: UploadNamespace,
     root: &Path,
     name: &str,
     old_name: &str,
     keep: bool,
 ) -> io::Result<()> {
+    let t = tables(namespace);
     let post: String = db
         .query_row(
-            "SELECT post_id FROM customer_links WHERE folder_name = ?1",
+            &format!("SELECT post_id FROM {} WHERE folder_name = ?1", t.links),
             [name],
             |row| row.get(0),
         )
         .map_err(sql)?;
     write_marker(root, name, &post, true)?;
     db.execute(
-        "UPDATE customer_links SET kept_discord_name = ?1, marker_folder_name = ?3 WHERE post_id = ?2",
+        &format!(
+            "UPDATE {} SET kept_discord_name = ?1, marker_folder_name = ?3 WHERE post_id = ?2",
+            t.links
+        ),
         (if keep { Some(old_name) } else { None }, &post, name),
     )
     .map_err(sql)?;
@@ -381,14 +479,24 @@ pub(crate) fn decide_rename(
 
 pub(crate) fn resolve(
     db: &Connection,
+    namespace: UploadNamespace,
     root: &Path,
     name: &str,
     post: &str,
     historical: Option<&str>,
 ) -> io::Result<()> {
+    let t = tables(namespace);
+    let Tables {
+        links,
+        dismissed,
+        dismissed_column,
+        posts,
+        posts_column,
+        namespace,
+    } = t;
     let old: Option<String> = db
         .query_row(
-            "SELECT folder_name FROM customer_links WHERE post_id = ?1",
+            &format!("SELECT folder_name FROM {links} WHERE post_id = ?1"),
             [post],
             |r| r.get(0),
         )
@@ -399,43 +507,50 @@ pub(crate) fn resolve(
         .is_some_and(|old| old != name && root.join(old).exists())
     {
         return Err(io::Error::other(
-            "Customer Post is already linked to an existing folder",
+            "the post is already linked to an existing folder",
         ));
     }
-    let conflict: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM uploaded_photos WHERE customer = ?1 AND post_id IS NOT NULL AND post_id <> ?2)", (name, post), |r| r.get(0)).map_err(sql)?;
+    let conflict: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM uploaded_photos WHERE namespace = ?3 AND customer = ?1 AND post_id IS NOT NULL AND post_id <> ?2)",
+            (name, post, namespace),
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
     if conflict {
         return Err(io::Error::other(
-            "Customer already has uploads linked to another post",
+            "the folder already has uploads linked to another post",
         ));
     }
     if let Some(historical) = historical {
-        let conflict: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM uploaded_photos WHERE customer = ?1 AND post_id IS NOT NULL AND post_id <> ?2 UNION ALL SELECT 1 FROM customer_posts WHERE customer = ?1 AND post_id <> ?2)", (historical, post), |r| r.get(0)).map_err(sql)?;
+        let conflict: bool = db
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM uploaded_photos WHERE namespace = ?3 AND customer = ?1 AND post_id IS NOT NULL AND post_id <> ?2 UNION ALL SELECT 1 FROM {posts} WHERE {posts_column} = ?1 AND post_id <> ?2)"),
+                (historical, post, namespace),
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
         if conflict {
             return Err(io::Error::other(
-                "Historical uploads are linked to a different Customer Post",
+                "historical uploads are linked to a different post",
             ));
         }
     }
     let transaction = db.unchecked_transaction().map_err(sql)?;
-    transaction.execute("INSERT INTO customer_links (post_id, folder_name, marker_written) VALUES (?1, ?2, 1) ON CONFLICT(post_id) DO UPDATE SET folder_name = excluded.folder_name, marker_written = 1, missing_acknowledged = 0", (post, name)).map_err(sql)?;
-    transaction.execute("INSERT INTO customer_posts (customer, post_id) VALUES (?1, ?2) ON CONFLICT(customer) DO UPDATE SET post_id = excluded.post_id", (name, post)).map_err(sql)?;
+    transaction.execute(&format!("INSERT INTO {links} (post_id, folder_name, marker_written) VALUES (?1, ?2, 1) ON CONFLICT(post_id) DO UPDATE SET folder_name = excluded.folder_name, marker_written = 1, missing_acknowledged = 0"), (post, name)).map_err(sql)?;
+    transaction.execute(&format!("INSERT INTO {posts} ({posts_column}, post_id) VALUES (?1, ?2) ON CONFLICT({posts_column}) DO UPDATE SET post_id = excluded.post_id"), (name, post)).map_err(sql)?;
+    let backfill = "UPDATE uploaded_photos SET post_id = ?1 WHERE namespace = ?3 AND customer = ?2 AND post_id IS NULL";
     transaction
-        .execute(
-            "UPDATE uploaded_photos SET post_id = ?1 WHERE customer = ?2 AND post_id IS NULL",
-            (post, name),
-        )
+        .execute(backfill, (post, name, namespace))
         .map_err(sql)?;
     if let Some(historical) = historical {
         transaction
-            .execute(
-                "UPDATE uploaded_photos SET post_id = ?1 WHERE customer = ?2 AND post_id IS NULL",
-                (post, historical),
-            )
+            .execute(backfill, (post, historical, namespace))
             .map_err(sql)?;
-        transaction.execute("INSERT INTO customer_posts (customer, post_id) VALUES (?1, ?2) ON CONFLICT(customer) DO NOTHING", (historical, post)).map_err(sql)?;
+        transaction.execute(&format!("INSERT INTO {posts} ({posts_column}, post_id) VALUES (?1, ?2) ON CONFLICT({posts_column}) DO NOTHING"), (historical, post)).map_err(sql)?;
         transaction
             .execute(
-                "INSERT OR IGNORE INTO dismissed_customer_history (customer) VALUES (?1)",
+                &format!("INSERT OR IGNORE INTO {dismissed} ({dismissed_column}) VALUES (?1)"),
                 [historical],
             )
             .map_err(sql)?;
@@ -446,7 +561,7 @@ pub(crate) fn resolve(
             serde_json::from_slice::<Marker>(&fs::read(marker_path)?).map_err(io::Error::other)?;
         if !marker.valid() || marker.post_id != post {
             return Err(io::Error::other(
-                "Existing marker does not match the selected Customer Post",
+                "the existing marker does not match the selected post",
             ));
         }
     } else {
@@ -455,17 +570,28 @@ pub(crate) fn resolve(
     transaction.commit().map_err(sql)
 }
 
-pub(crate) fn acknowledge_missing(db: &Connection, name: &str) -> io::Result<()> {
+pub(crate) fn acknowledge_missing(
+    db: &Connection,
+    namespace: UploadNamespace,
+    name: &str,
+) -> io::Result<()> {
+    let t = tables(namespace);
     let transaction = db.unchecked_transaction().map_err(sql)?;
     transaction
         .execute(
-            "UPDATE customer_links SET missing_acknowledged = 1 WHERE folder_name = ?1",
+            &format!(
+                "UPDATE {} SET missing_acknowledged = 1 WHERE folder_name = ?1",
+                t.links
+            ),
             [name],
         )
         .map_err(sql)?;
     transaction
         .execute(
-            "INSERT OR IGNORE INTO dismissed_customer_history (customer) VALUES (?1)",
+            &format!(
+                "INSERT OR IGNORE INTO {} ({}) VALUES (?1)",
+                t.dismissed, t.dismissed_column
+            ),
             [name],
         )
         .map_err(sql)?;

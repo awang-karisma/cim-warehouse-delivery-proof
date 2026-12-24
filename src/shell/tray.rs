@@ -93,8 +93,11 @@ fn tooltip(cx: &App) -> String {
     if shell.organizer_attention {
         parts.push(cx.t("intake-attention-notice"));
     }
-    if shell.identity_attention {
+    if shell.identity_attention[super::UploadKind::Customer.index()] {
         parts.push(cx.t("tray-identity-attention"));
+    }
+    if shell.identity_attention[super::UploadKind::Supplier.index()] {
+        parts.push(cx.t("tray-supplier-identity-attention"));
     }
     if parts.is_empty() {
         let uploading = super::uploads::any_running(cx);

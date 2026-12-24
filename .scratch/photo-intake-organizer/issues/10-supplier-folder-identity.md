@@ -4,22 +4,29 @@
 
 **Blocked by:** 09: Supplier Receipt uploads (done in code); 01 and 07 for the Customer identity this mirrors.
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] A Supplier folder linked to an uploaded Supplier Post gets a `.metadata` marker in the same format as a Customer marker (version, Discord Post ID, last known folder name, integrity value), written by the Supplier engine when it creates or first uses the Supplier Post.
-- [ ] Supplier identity is stored apart from Customer identity, so a Supplier and a Customer with the same folder name or Post never share a link, a rename decision or a dismissed history. The schema change is a new migration, `migrations/0008_supplier_identity.sql`; migrations in `migrations/released.txt` stay frozen.
-- [ ] Existing Supplier uploads (from `supplier_posts` and Supplier rows in `uploaded_photos`) are linked to their Supplier Post without re-uploading; ambiguous history needs a staff decision, as for Customers.
-- [ ] A missing or altered Supplier marker produces a persistent notice and offers restoration from the stored identity; the Supplier's uploads stay blocked until it is resolved.
-- [ ] A rename of a linked Supplier folder is detected and offers Update Discord Supplier Post or Keep Discord Name; new or never-uploaded Supplier folders produce no rename notice.
-- [ ] Two Supplier folders with the same Supplier Post ID (a copied marker) produce an identity conflict and don't upload.
-- [ ] A missing linked Supplier folder produces the same "missing folder" notice as a Customer's, which staff can acknowledge while keeping its upload history.
-- [ ] Supplier identity notices show in the Supplier Receipts workspace and in tray attention, with the Supplier wording; a Supplier identity problem never blocks Customer uploads, and the reverse.
-- [ ] Verify and Free space refuse on a Supplier with an identity notice, as they do for Customers, and never remove a Customer or Supplier folder.
-- [ ] The Photo Intake Organizer stays Customer-only.
-- [ ] Engine tests against the fake cover the marker being written, a rename, a missing and an altered marker, a copied marker, migration of existing Supplier history, and Customer and Supplier identities staying apart.
-- [ ] Every new piece of UI text exists in both the Indonesian and English catalogs.
+- [x] A Supplier folder linked to an uploaded Supplier Post gets a `.metadata` marker in the same format as a Customer marker (version, Discord Post ID, last known folder name, integrity value), written by the Supplier engine when it creates or first uses the Supplier Post.
+- [x] Supplier identity is stored apart from Customer identity, so a Supplier and a Customer with the same folder name or Post never share a link, a rename decision or a dismissed history. The schema change is a new migration, `migrations/0008_supplier_identity.sql`; migrations in `migrations/released.txt` stay frozen.
+- [x] Existing Supplier uploads (from `supplier_posts` and Supplier rows in `uploaded_photos`) are linked to their Supplier Post without re-uploading; ambiguous history needs a staff decision, as for Customers.
+- [x] A missing or altered Supplier marker produces a persistent notice and offers restoration from the stored identity; the Supplier's uploads stay blocked until it is resolved.
+- [x] A rename of a linked Supplier folder is detected and offers Update Discord Supplier Post or Keep Discord Name; new or never-uploaded Supplier folders produce no rename notice.
+- [x] Two Supplier folders with the same Supplier Post ID (a copied marker) produce an identity conflict and don't upload.
+- [x] A missing linked Supplier folder produces the same "missing folder" notice as a Customer's, which staff can acknowledge while keeping its upload history.
+- [x] Supplier identity notices show in the Supplier Receipts workspace and in tray attention, with the Supplier wording; a Supplier identity problem never blocks Customer uploads, and the reverse.
+- [x] Verify and Free space refuse on a Supplier with an identity notice, as they do for Customers, and never remove a Customer or Supplier folder.
+- [x] The Photo Intake Organizer stays Customer-only.
+- [x] Engine tests against the fake cover the marker being written, a rename, a missing and an altered marker, a copied marker, migration of existing Supplier history, and Customer and Supplier identities staying apart.
+- [x] Every new piece of UI text exists in both the Indonesian and English catalogs.
 
 ## Comments
 
 - Maintainer decision: Supplier folders follow the Customer folder rule, `.metadata` marker included, and Free space never removes a Customer or Supplier folder (already done in `src/upload_engine/free_space.rs`).
 - Today `src/customer_identity.rs` reads and writes only the Customer tables (`customer_links`, `dismissed_customer_history`, `approved_new_customers`, `customer_posts`), and `UploadEngine` runs `reconcile_customers` and `remember_link` only when `namespace == UploadNamespace::Customer` (`src/upload_engine.rs`).
+- Built: `src/customer_identity.rs` became `src/folder_identity.rs`, one implementation parameterised by `UploadNamespace` (a `Tables` per archive). Supplier identity lives in `supplier_links` and `dismissed_supplier_history` (migration `migrations/0008_supplier_identity.sql`) next to the existing `supplier_posts`; Customer queries now also filter `uploaded_photos.namespace`, so a Supplier's history never counts as a Customer's of the same name. The marker format is unchanged, so a Customer marker copied into a Supplier folder is an unknown post (`UnknownPost`), not a link.
+- Migration: `0008` links every `supplier_posts` row whose post belongs to one Supplier only and back-fills `post_id` on Supplier `uploaded_photos` rows without one; the engine writes the folder's marker on the next scan or pass. A post shared by several Supplier names stays unlinked and shows `AmbiguousHistory` for staff. `UploadLedger::is_uploaded_in` and `upload_records_in` now find Supplier uploads by post like Customer ones, so a renamed Supplier folder keeps its upload history.
+- `UploadEngine` runs reconcile, `remember_link` and the identity gates for both namespaces; the identity actions (`decide_customer_rename`, `restore_customer_marker`, `resolve_customer_identity`, `resolve_historical_identity`, `acknowledge_missing_customer`) act in the engine's namespace, and the Supplier engine refuses with `error-supplier-identity`. Supplier candidates come from `list_supplier_posts`. Name-similarity warnings (`approved_new_customers`, `decide_similar_customer`) stay Customer-only: the Supplier engine reports none and refuses the decision.
+- Rename: `ProofForum::rename_supplier_post` defaults to `rename_customer_post` because Discord renames a thread by id whichever forum holds it (`PATCH /channels/{id}` in `src/proof_forum/discord.rs`), so the adapter did not change and the live contracts were not run for this ticket.
+- UI: `DeliveriesView` picks Supplier wording via `identity_key` and `supplier-identity-update-discord`; the shell keeps Customer and Supplier identity attention apart (`Shell::identity_state`/`identity_attention` indexed by `UploadKind`, `refresh_attention` scans the Supplier engine when configured), with `tray-supplier-identity-attention` and `supplier-identity-attention-notice`. Before this, a Supplier Receipts scan replaced the Customer identity attention with an empty one.
+- Tests: `tests/supplier_identity.rs` covers the marker, new folders, both rename choices, missing and altered markers, a copied marker, a missing folder, explicit relinking, migration from a database at `0007` (linked and ambiguous history), Verify and Free space refusing on a Supplier notice while keeping the folder, and Customer and Supplier identities staying apart; `src/shell/attention.rs` covers the separate attention state.
+- Left for a person: in the real window, check the Supplier identity notices and their buttons in Supplier Receipts (both rename choices, restore, relink, keep history), the tray tooltip and OS notification for Supplier identity attention, and the Supplier Post rename against the live Supplier Proof Forum, on the office Windows PC.

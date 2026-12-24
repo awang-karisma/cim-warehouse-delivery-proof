@@ -13,7 +13,7 @@
 //! deletes nothing but Proof Photo files directly inside the Delivery Folder,
 //! and removes the Delivery Folder only when nothing at all is left in it. It
 //! never removes a Customer or Supplier folder, even an empty one: the folder
-//! holds its identity marker (`.metadata`, see `customer_identity`), the next
+//! holds its identity marker (`.metadata`, see `folder_identity`), the next
 //! Delivery goes into the same folder, staff keep seeing its name, and no
 //! "missing folder" warning appears.
 
@@ -27,7 +27,7 @@ use super::{DeliveryKey, EngineError, IdentityProblem, UploadEngine, plural};
 use crate::notice::{Notice, keys};
 use crate::proof_folder::DeliveryFolder;
 use crate::proof_forum::{CustomerPostId, FetchedMessage, MessageId};
-use crate::upload_ledger::{UploadLedger, UploadNamespace};
+use crate::upload_ledger::UploadLedger;
 
 /// What freeing space on a Delivery would delete, before anything is checked
 /// in Discord: the photos the ledger records as uploaded, and their size.
@@ -273,26 +273,21 @@ impl UploadEngine {
         Ok((folder, checked))
     }
 
-    /// The ledger's link between a Customer folder and its Customer Post is
-    /// what says where to look; while it needs staff attention, nothing is
+    /// The ledger's link between a Customer (or Supplier) folder and its post
+    /// is what says where to look; while it needs staff attention, nothing is
     /// checked or deleted.
     fn require_clear_identity(
         &self,
         ledger: &UploadLedger,
         key: &DeliveryKey,
     ) -> Result<(), EngineError> {
-        if self.namespace != UploadNamespace::Customer {
-            return Ok(());
-        }
         let customers = self.scan_folders()?.customers;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let warnings = self.reconcile(ledger, &customers)?;
         if warnings.iter().any(|warning| {
             warning.customer == key.customer
                 && !matches!(warning.problem, IdentityProblem::Renamed { kept: true, .. })
         }) {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         Ok(())
     }

@@ -105,6 +105,14 @@ impl UploadNamespace {
     }
 }
 
+/// The table naming each archive's posts, and its name column.
+fn archive_posts(namespace: UploadNamespace) -> (&'static str, &'static str) {
+    match namespace {
+        UploadNamespace::Customer => ("customer_posts", "customer"),
+        UploadNamespace::Supplier => ("supplier_posts", "supplier"),
+    }
+}
+
 pub struct UploadLedger {
     connection: Connection,
 }
@@ -119,45 +127,70 @@ impl UploadLedger {
         let connection = database::open(path).map_err(io_error)?;
         Ok(Self { connection })
     }
-    pub(crate) fn reconcile_customers(
+    /// Reconciles the identity markers of the folders `names` under `root`
+    /// with the links of the `namespace` archive.
+    pub(crate) fn reconcile_identity(
         &self,
+        namespace: UploadNamespace,
         root: &Path,
-        customers: &[String],
-    ) -> io::Result<Vec<crate::customer_identity::IdentityWarning>> {
-        crate::customer_identity::reconcile(&self.connection, root, customers)
+        names: &[String],
+    ) -> io::Result<Vec<crate::folder_identity::IdentityWarning>> {
+        crate::folder_identity::reconcile(&self.connection, namespace, root, names)
     }
 
     pub(crate) fn remember_link(
         &self,
+        namespace: UploadNamespace,
         root: &Path,
-        customer: &str,
+        name: &str,
         post: &CustomerPostId,
     ) -> io::Result<()> {
-        crate::customer_identity::remember(&self.connection, root, customer, &post.0)
+        crate::folder_identity::remember(&self.connection, namespace, root, name, &post.0)
     }
 
-    pub(crate) fn restore_marker(&self, root: &Path, customer: &str) -> io::Result<()> {
-        crate::customer_identity::restore(&self.connection, root, customer)
+    pub(crate) fn restore_marker(
+        &self,
+        namespace: UploadNamespace,
+        root: &Path,
+        name: &str,
+    ) -> io::Result<()> {
+        crate::folder_identity::restore(&self.connection, namespace, root, name)
     }
 
     pub(crate) fn decide_rename(
         &self,
+        namespace: UploadNamespace,
         root: &Path,
-        customer: &str,
+        name: &str,
         old_name: &str,
         keep: bool,
     ) -> io::Result<()> {
-        crate::customer_identity::decide_rename(&self.connection, root, customer, old_name, keep)
+        crate::folder_identity::decide_rename(
+            &self.connection,
+            namespace,
+            root,
+            name,
+            old_name,
+            keep,
+        )
     }
 
     pub(crate) fn resolve_identity(
         &self,
+        namespace: UploadNamespace,
         root: &Path,
-        customer: &str,
+        name: &str,
         post: &CustomerPostId,
         historical: Option<&str>,
     ) -> io::Result<()> {
-        crate::customer_identity::resolve(&self.connection, root, customer, &post.0, historical)
+        crate::folder_identity::resolve(
+            &self.connection,
+            namespace,
+            root,
+            name,
+            &post.0,
+            historical,
+        )
     }
 
     pub(crate) fn post_available_for_customer(
@@ -195,8 +228,12 @@ impl UploadLedger {
         Ok(())
     }
 
-    pub(crate) fn acknowledge_missing(&self, customer: &str) -> io::Result<()> {
-        crate::customer_identity::acknowledge_missing(&self.connection, customer)
+    pub(crate) fn acknowledge_missing(
+        &self,
+        namespace: UploadNamespace,
+        name: &str,
+    ) -> io::Result<()> {
+        crate::folder_identity::acknowledge_missing(&self.connection, namespace, name)
     }
 
     pub fn customer_post(&self, customer: &str) -> io::Result<Option<CustomerPostId>> {
@@ -212,10 +249,7 @@ impl UploadLedger {
         namespace: UploadNamespace,
         name: &str,
     ) -> io::Result<Option<CustomerPostId>> {
-        let (table, column) = match namespace {
-            UploadNamespace::Customer => ("customer_posts", "customer"),
-            UploadNamespace::Supplier => ("supplier_posts", "supplier"),
-        };
+        let (table, column) = archive_posts(namespace);
         self.connection
             .query_row(
                 &format!("SELECT post_id FROM {table} WHERE {column} = ?1"),
@@ -521,10 +555,7 @@ impl UploadLedger {
         name: &str,
         post: &CustomerPostId,
     ) -> io::Result<()> {
-        let (table, column) = match namespace {
-            UploadNamespace::Customer => ("customer_posts", "customer"),
-            UploadNamespace::Supplier => ("supplier_posts", "supplier"),
-        };
+        let (table, column) = archive_posts(namespace);
         self.connection.execute(
             &format!("INSERT INTO {table} ({column}, post_id) VALUES (?1, ?2) ON CONFLICT ({column}) DO UPDATE SET post_id = excluded.post_id"),
             (name, &post.0),
@@ -552,28 +583,24 @@ impl UploadLedger {
         delivery_date: Date,
         content_hash: &str,
     ) -> io::Result<bool> {
-        match namespace {
-            UploadNamespace::Customer => self
-                .connection
-                .query_row(
+        let (table, column) = archive_posts(namespace);
+        self.connection
+            .query_row(
+                &format!(
                     "SELECT EXISTS (SELECT 1 FROM uploaded_photos
-                     WHERE namespace = 'customer' AND delivery_date = ?2 AND content_hash = ?3 AND (
-                       post_id = (SELECT post_id FROM customer_posts WHERE customer = ?1)
-                       OR (post_id IS NULL AND customer = ?1)))",
-                    (name, delivery_date.to_string(), content_hash),
-                    |row| row.get(0),
-                )
-                .map_err(io_error),
-            UploadNamespace::Supplier => self
-                .connection
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM uploaded_photos
-                     WHERE namespace = 'supplier' AND customer = ?1 AND delivery_date = ?2 AND content_hash = ?3)",
-                    (name, delivery_date.to_string(), content_hash),
-                    |row| row.get(0),
-                )
-                .map_err(io_error),
-        }
+                     WHERE namespace = ?4 AND delivery_date = ?2 AND content_hash = ?3 AND (
+                       post_id = (SELECT post_id FROM {table} WHERE {column} = ?1)
+                       OR (post_id IS NULL AND customer = ?1)))"
+                ),
+                (
+                    name,
+                    delivery_date.to_string(),
+                    content_hash,
+                    namespace.as_str(),
+                ),
+                |row| row.get(0),
+            )
+            .map_err(io_error)
     }
 
     /// Where Discord confirmed the photo with this content hash in this
@@ -587,32 +614,33 @@ impl UploadLedger {
         delivery_date: Date,
         content_hash: &str,
     ) -> io::Result<Vec<UploadRecord>> {
-        let sql = match namespace {
-            UploadNamespace::Customer => {
-                "SELECT id, COALESCE(post_id, (SELECT post_id FROM customer_posts WHERE customer = ?1)), message_id, attachment_id
-                 FROM uploaded_photos
-                 WHERE namespace = 'customer' AND delivery_date = ?2 AND content_hash = ?3 AND (
-                   post_id = (SELECT post_id FROM customer_posts WHERE customer = ?1)
-                   OR (post_id IS NULL AND customer = ?1))
-                 ORDER BY id"
-            }
-            UploadNamespace::Supplier => {
-                "SELECT id, COALESCE(post_id, (SELECT post_id FROM supplier_posts WHERE supplier = ?1)), message_id, attachment_id
-                 FROM uploaded_photos
-                 WHERE namespace = 'supplier' AND customer = ?1 AND delivery_date = ?2 AND content_hash = ?3
-                 ORDER BY id"
-            }
-        };
-        let mut statement = self.connection.prepare(sql).map_err(io_error)?;
+        let (table, column) = archive_posts(namespace);
+        let sql = format!(
+            "SELECT id, COALESCE(post_id, (SELECT post_id FROM {table} WHERE {column} = ?1)), message_id, attachment_id
+             FROM uploaded_photos
+             WHERE namespace = ?4 AND delivery_date = ?2 AND content_hash = ?3 AND (
+               post_id = (SELECT post_id FROM {table} WHERE {column} = ?1)
+               OR (post_id IS NULL AND customer = ?1))
+             ORDER BY id"
+        );
+        let mut statement = self.connection.prepare(&sql).map_err(io_error)?;
         statement
-            .query_map((name, delivery_date.to_string(), content_hash), |row| {
-                Ok(UploadRecord {
-                    entry: row.get(0)?,
-                    post: row.get::<_, Option<String>>(1)?.map(CustomerPostId),
-                    message_id: MessageId(row.get(2)?),
-                    attachment_id: AttachmentId(row.get(3)?),
-                })
-            })
+            .query_map(
+                (
+                    name,
+                    delivery_date.to_string(),
+                    content_hash,
+                    namespace.as_str(),
+                ),
+                |row| {
+                    Ok(UploadRecord {
+                        entry: row.get(0)?,
+                        post: row.get::<_, Option<String>>(1)?.map(CustomerPostId),
+                        message_id: MessageId(row.get(2)?),
+                        attachment_id: AttachmentId(row.get(3)?),
+                    })
+                },
+            )
             .map_err(io_error)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(io_error)
@@ -677,10 +705,7 @@ impl UploadLedger {
         photos: &[UploadedPhoto],
     ) -> io::Result<()> {
         let transaction = self.connection.transaction().map_err(io_error)?;
-        let (table, column) = match namespace {
-            UploadNamespace::Customer => ("customer_posts", "customer"),
-            UploadNamespace::Supplier => ("supplier_posts", "supplier"),
-        };
+        let (table, column) = archive_posts(namespace);
         {
             let mut insert = transaction.prepare(&format!(
                 "INSERT INTO uploaded_photos (customer, delivery_date, content_hash, message_id, attachment_id, local_path, post_id, namespace)

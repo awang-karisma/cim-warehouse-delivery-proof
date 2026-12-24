@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::proof_forum::{CustomerPostId, ProofForum};
 use crate::upload_engine::normalize_customer;
-use crate::upload_ledger::UploadLedger;
+use crate::upload_ledger::{UploadLedger, UploadNamespace};
 use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
 
 pub struct IntakeReview {
@@ -1209,11 +1209,22 @@ impl OrganizationSession {
                 if let Some(id) = self.selected_posts.get(customer) {
                     let post = CustomerPostId(id.clone());
                     if ledger.customer_post(customer)?.as_ref() != Some(&post) {
-                        ledger.resolve_identity(&settings.proof_folder, customer, &post, None)?;
+                        ledger.resolve_identity(
+                            UploadNamespace::Customer,
+                            &settings.proof_folder,
+                            customer,
+                            &post,
+                            None,
+                        )?;
                     }
                 }
                 if let Some(post) = ledger.customer_post(customer)? {
-                    ledger.remember_link(&settings.proof_folder, customer, &post)?;
+                    ledger.remember_link(
+                        UploadNamespace::Customer,
+                        &settings.proof_folder,
+                        customer,
+                        &post,
+                    )?;
                 }
                 if self.approved_posts.contains_key(customer) {
                     for post in self.catalog_posts.iter().filter(|post| {

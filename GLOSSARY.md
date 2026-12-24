@@ -66,6 +66,10 @@ _Avoid_: Date folder
 **Supplier Folder**:
 The separate local folder where staff keep unboxing photos, organized by **Supplier** and the date the warehouse received the goods.
 
+**Identity Marker**:
+The app-owned `.metadata` file in a Customer folder or a Supplier's folder in the Supplier Folder, written once its Customer Post or Supplier Post exists. It holds the post's Discord ID, the last known folder name, a version and an integrity value, so a renamed, copied or edited folder is noticed instead of uploading into a new or wrong post. Customer and Supplier identities are kept apart.
+_Avoid_: Metadata file, sidecar
+
 **Pending Photo**:
 A Proof Photo in a Delivery Folder that has not yet been uploaded to its Customer Post.
 _Avoid_: Queued photo, new photo
@@ -86,3 +90,7 @@ _Avoid_: Thread, forum (for a single Customer), customer channel
 
 **Supplier Proof Forum**:
 The Discord forum channel that holds evidence of **Supplier Receipts**, separate from the **Proof Forum** on the same company server.
+
+**Supplier Post**:
+The post in the **Supplier Proof Forum** for one **Supplier**, titled exactly with the Supplier's name, holding its Supplier Receipt photos as messages labelled with the Indonesian receipt date.
+_Avoid_: Supplier thread, Customer Post (for a Supplier)

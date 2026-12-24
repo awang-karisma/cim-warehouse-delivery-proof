@@ -68,12 +68,14 @@ pub(super) fn organizer_attention(
         }))
 }
 
-/// Skip scans for an unconfigured installation, but retain real setup and scan errors.
+/// Skip scans for an unconfigured installation, but retain real setup and scan
+/// errors. `scan` gives `None` when its archive isn't configured (a
+/// Customer-only installation has no Supplier archive).
 pub(super) fn identity_attention(
     path: &std::path::Path,
     store: &dyn warehouse_delivery_proof::credentials::CredentialStore,
     scan: impl FnOnce() -> Result<
-        IdentityAttentionScan,
+        Option<IdentityAttentionScan>,
         warehouse_delivery_proof::upload_engine::EngineError,
     >,
 ) -> Result<Option<IdentityAttentionScan>, warehouse_delivery_proof::upload_engine::EngineError> {
@@ -101,7 +103,7 @@ pub(super) fn identity_attention(
     if !token.is_some_and(|token| !token.trim().is_empty()) {
         return Ok(None);
     }
-    scan().map(Some)
+    scan()
 }
 
 #[derive(Default)]
@@ -399,8 +401,28 @@ mod tests {
             .into()))
             .is_err()
         );
+        // A Customer-only installation has no Supplier archive to scan.
+        assert!(
+            identity_attention(&config, &store, || Ok(None))
+                .unwrap()
+                .is_none()
+        );
         std::fs::write(&config, b"invalid").unwrap();
         assert!(identity_attention(&config, &store, || panic!("must not scan")).is_err());
+    }
+
+    #[test]
+    fn supplier_identity_attention_is_kept_apart_from_customer_attention() {
+        let warning = IdentityWarning {
+            customer: "CV Maju".into(),
+            problem: IdentityProblem::MissingMarker,
+            can_restore: true,
+        };
+        let mut states: [IdentityState; 2] = Default::default();
+        assert!(states[1].apply(Ok(scan(vec![warning]))));
+        assert!(!states[0].apply(Ok(scan(vec![]))));
+        assert!(!states[0].needs_attention());
+        assert!(states[1].needs_attention());
     }
 
     #[test]

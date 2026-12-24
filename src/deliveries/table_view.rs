@@ -288,6 +288,28 @@ impl TableDelegate for DeliveriesTable {
     }
 }
 
+/// The notice text of an identity problem, with Customer or Supplier wording.
+fn identity_key(problem: &IdentityProblem, supplier: bool) -> &'static str {
+    match (problem, supplier) {
+        (IdentityProblem::MissingMarker, false) => "identity-missing-marker",
+        (IdentityProblem::MissingMarker, true) => "supplier-identity-missing-marker",
+        (IdentityProblem::AlteredMarker, false) => "identity-altered-marker",
+        (IdentityProblem::AlteredMarker, true) => "supplier-identity-altered-marker",
+        (IdentityProblem::DuplicatePost, false) => "identity-duplicate-post",
+        (IdentityProblem::DuplicatePost, true) => "supplier-identity-duplicate-post",
+        (IdentityProblem::UnknownPost, false) => "identity-unknown-post",
+        (IdentityProblem::UnknownPost, true) => "supplier-identity-unknown-post",
+        (IdentityProblem::AmbiguousHistory, false) => "identity-ambiguous-history",
+        (IdentityProblem::AmbiguousHistory, true) => "supplier-identity-ambiguous-history",
+        (IdentityProblem::UnresolvedCustomer, false) => "identity-unresolved-customer",
+        (IdentityProblem::UnresolvedCustomer, true) => "supplier-identity-unresolved",
+        (IdentityProblem::MissingFolder, false) => "identity-missing-folder",
+        (IdentityProblem::MissingFolder, true) => "supplier-identity-missing-folder",
+        (IdentityProblem::Renamed { .. }, false) => "identity-renamed",
+        (IdentityProblem::Renamed { .. }, true) => "supplier-identity-renamed",
+    }
+}
+
 pub(crate) fn status_tag_kind(status: DeliveryStatus, supplier: bool, cx: &App) -> Tag {
     let tag = match status {
         DeliveryStatus::Uploaded => Tag::success(),
@@ -396,6 +418,15 @@ impl DeliveriesView {
         view
     }
 
+    /// The archive this view shows, for its identity attention.
+    fn upload_kind(&self) -> crate::shell::UploadKind {
+        if self.supplier {
+            crate::shell::UploadKind::Supplier
+        } else {
+            crate::shell::UploadKind::Customer
+        }
+    }
+
     /// Scans the Proof Folder off the UI thread and refreshes the table.
     pub fn scan(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
@@ -416,6 +447,7 @@ impl DeliveriesView {
                 match scan {
                     Ok(mut scan) => {
                         crate::shell::update_identity_attention(
+                            view.upload_kind(),
                             Ok(
                                 warehouse_delivery_proof::upload_engine::IdentityAttentionScan {
                                     identity_warnings: scan.identity_warnings.clone(),
@@ -440,7 +472,11 @@ impl DeliveriesView {
                         view.scan_error = None;
                     }
                     Err(error) => {
-                        crate::shell::update_identity_attention(Err(error.clone()), cx);
+                        crate::shell::update_identity_attention(
+                            view.upload_kind(),
+                            Err(error.clone()),
+                            cx,
+                        );
                         view.scan_error = Some(error.notice().clone());
                     }
                 }
@@ -850,16 +886,7 @@ impl DeliveriesView {
                 section = section.child(row);
             }
             for (index, warning) in scan.identity_warnings.iter().enumerate() {
-                let key = match &warning.problem {
-                    IdentityProblem::MissingMarker => "identity-missing-marker",
-                    IdentityProblem::AlteredMarker => "identity-altered-marker",
-                    IdentityProblem::DuplicatePost => "identity-duplicate-post",
-                    IdentityProblem::UnknownPost => "identity-unknown-post",
-                    IdentityProblem::AmbiguousHistory => "identity-ambiguous-history",
-                    IdentityProblem::UnresolvedCustomer => "identity-unresolved-customer",
-                    IdentityProblem::MissingFolder => "identity-missing-folder",
-                    IdentityProblem::Renamed { .. } => "identity-renamed",
-                };
+                let key = identity_key(&warning.problem, self.supplier);
                 let mut row = v_flex().gap_2().child(
                     Label::new(
                         cx.message(
@@ -883,7 +910,11 @@ impl DeliveriesView {
                     row = row.child(
                         Button::new(("rename-discord", index))
                             .small()
-                            .label(cx.t("identity-update-discord"))
+                            .label(cx.t(if self.supplier {
+                                "supplier-identity-update-discord"
+                            } else {
+                                "identity-update-discord"
+                            }))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.decide_rename(customer.clone(), true, cx)
                             })),

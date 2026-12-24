@@ -204,6 +204,17 @@ pub trait ProofForum: Send + Sync {
         self.create_customer_post(title, first_message)
     }
 
+    /// Explicitly changes the title of an existing Supplier Post. Posts are
+    /// threads, addressed by id whichever forum holds them, so this renames
+    /// it like a Customer Post.
+    fn rename_supplier_post(
+        &self,
+        post: &CustomerPostId,
+        title: &str,
+    ) -> Result<(), ProofForumError> {
+        self.rename_customer_post(post, title)
+    }
+
     /// URL of a Supplier Post in the configured Supplier Proof Forum.
     fn supplier_post_url(&self, post: &CustomerPostId) -> String {
         self.customer_post_url(post)

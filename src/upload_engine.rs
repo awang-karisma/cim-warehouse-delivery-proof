@@ -12,7 +12,7 @@ use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 use crate::clock::Clock;
-pub use crate::customer_identity::{IdentityProblem, IdentityWarning};
+pub use crate::folder_identity::{IdentityProblem, IdentityWarning};
 use crate::indonesian_date;
 use crate::notice::{Notice, keys};
 use crate::photo_preparation::{self, PrepareError};
@@ -282,16 +282,7 @@ impl UploadEngine {
         let mut deliveries = Vec::new();
         let folder_scan = self.scan_folders()?;
         let customer_names = folder_scan.customers.clone();
-        let attention = if self.namespace == UploadNamespace::Customer {
-            self.identity_attention_for(&ledger, &customer_names)?
-        } else {
-            IdentityAttentionScan {
-                identity_warnings: Vec::new(),
-                customer_name_warnings: Vec::new(),
-                identity_candidates: Vec::new(),
-                customer_name_warning_error: None,
-            }
-        };
+        let attention = self.identity_attention_for(&ledger, &customer_names)?;
         for folder in folder_scan.deliveries {
             let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
             for photo in hash_photos(&folder)? {
@@ -340,7 +331,8 @@ impl UploadEngine {
         })
     }
 
-    /// Checks Customer links and name similarities without hashing Proof Photos.
+    /// Checks folder links (Customer or Supplier) and, for Customers, name
+    /// similarities, without hashing photos.
     pub fn scan_identity_attention(&self) -> Result<IdentityAttentionScan, EngineError> {
         let ledger = self.open_ledger()?;
         let customers = proof_folder::customer_names(&self.proof_folder).map_err(|e| {
@@ -354,9 +346,7 @@ impl UploadEngine {
         ledger: &UploadLedger,
         customers: &[String],
     ) -> Result<IdentityAttentionScan, EngineError> {
-        let identity_warnings = ledger
-            .reconcile_customers(&self.proof_folder, customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let identity_warnings = self.reconcile(ledger, customers)?;
         let (warnings, identity_candidates, customer_name_warning_error) =
             self.customer_name_warnings(customers);
         let mut customer_name_warnings = Vec::new();
@@ -435,15 +425,12 @@ impl UploadEngine {
         log::info!("upload pass started");
         let mut ledger = self.open_ledger()?;
         let folder_scan = self.scan_folders()?;
-        if self.namespace == UploadNamespace::Customer {
-            let warnings = ledger
-                .reconcile_customers(&self.proof_folder, &folder_scan.customers)
-                .map_err(|e| self.ledger_error(&e))?;
-            if warnings.iter().any(|warning| {
-                !matches!(warning.problem, IdentityProblem::Renamed { kept: true, .. })
-            }) {
-                return Err(Notice::new("error-customer-identity").into());
-            }
+        let warnings = self.reconcile(&ledger, &folder_scan.customers)?;
+        if warnings
+            .iter()
+            .any(|warning| !matches!(warning.problem, IdentityProblem::Renamed { kept: true, .. }))
+        {
+            return Err(self.identity_error());
         }
         let mut posts: Option<Vec<CustomerPost>> = None;
         let mut report = UploadPassReport {
@@ -776,7 +763,7 @@ impl UploadEngine {
                             .approved_new_customer(name, &similar.title)
                             .map_err(|e| self.ledger_error(&e))?
                         {
-                            return Err(Notice::new("error-customer-identity").into());
+                            return Err(self.identity_error());
                         }
                     }
                 }
@@ -789,11 +776,9 @@ impl UploadEngine {
         ledger
             .record_archive_post(self.namespace, name, &post.id)
             .map_err(|e| self.ledger_error(&e))?;
-        if self.namespace == UploadNamespace::Customer {
-            ledger
-                .remember_link(&self.proof_folder, name, &post.id)
-                .map_err(|e| self.ledger_error(&e))?;
-        }
+        ledger
+            .remember_link(self.namespace, &self.proof_folder, name, &post.id)
+            .map_err(|e| self.ledger_error(&e))?;
         Ok(post.id)
     }
 
@@ -810,11 +795,12 @@ impl UploadEngine {
         customer: &str,
         post: Option<&CustomerPostId>,
     ) -> Result<(), EngineError> {
+        if self.namespace != UploadNamespace::Customer {
+            return Err(self.identity_error());
+        }
         let ledger = self.open_ledger()?;
         let folders = self.scan_folders()?;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &folders.customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let warnings = self.reconcile(&ledger, &folders.customers)?;
         if !folders.customers.iter().any(|name| name == customer)
             || warnings.iter().any(|warning| warning.customer == customer)
             || ledger
@@ -822,7 +808,7 @@ impl UploadEngine {
                 .map_err(|e| self.ledger_error(&e))?
                 .is_some()
         {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         let posts = self.forum.list_customer_posts()?;
         let similar = posts
@@ -835,11 +821,11 @@ impl UploadEngine {
         if similar.is_empty()
             || post.is_some_and(|id| !similar.iter().any(|candidate| &candidate.id == id))
         {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         if let Some(post) = post {
             ledger
-                .resolve_identity(&self.proof_folder, customer, post, None)
+                .resolve_identity(self.namespace, &self.proof_folder, customer, post, None)
                 .map_err(|e| self.ledger_error(&e))
         } else {
             for candidate in similar {
@@ -851,7 +837,9 @@ impl UploadEngine {
         }
     }
 
-    /// Resolves a detected linked-folder rename after a staff decision.
+    /// Resolves a detected linked-folder rename after a staff decision:
+    /// retitles the Customer (or Supplier) Post in Discord, or keeps the
+    /// Discord name.
     pub fn decide_customer_rename(
         &self,
         customer: &str,
@@ -859,9 +847,7 @@ impl UploadEngine {
     ) -> Result<(), EngineError> {
         let ledger = self.open_ledger()?;
         let folders = self.scan_folders()?;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &folders.customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let warnings = self.reconcile(&ledger, &folders.customers)?;
         let old_name = warnings
             .iter()
             .find_map(|warning| {
@@ -873,44 +859,53 @@ impl UploadEngine {
                     None
                 }
             })
-            .ok_or_else(|| EngineError::from(Notice::new("error-customer-identity")))?;
+            .ok_or_else(|| self.identity_error())?;
         if warnings.iter().any(|warning| {
             warning.customer == customer
                 && !matches!(warning.problem, IdentityProblem::Renamed { .. })
         }) {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         if update_discord {
             let post = ledger
-                .customer_post(customer)
+                .archive_post(self.namespace, customer)
                 .map_err(|e| self.ledger_error(&e))?
-                .ok_or_else(|| EngineError::from(Notice::new("error-customer-identity")))?;
-            self.forum.rename_customer_post(&post, customer)?;
+                .ok_or_else(|| self.identity_error())?;
+            match self.namespace {
+                UploadNamespace::Customer => self.forum.rename_customer_post(&post, customer)?,
+                UploadNamespace::Supplier => self.forum.rename_supplier_post(&post, customer)?,
+            }
         }
         ledger
-            .decide_rename(&self.proof_folder, customer, old_name, !update_discord)
+            .decide_rename(
+                self.namespace,
+                &self.proof_folder,
+                customer,
+                old_name,
+                !update_discord,
+            )
             .map_err(|e| self.ledger_error(&e))
     }
 
-    /// Restores the marker of a known Customer from local identity state.
+    /// Restores the marker of a known Customer (or Supplier) folder from
+    /// local identity state.
     pub fn restore_customer_marker(&self, customer: &str) -> Result<(), EngineError> {
         let ledger = self.open_ledger()?;
         let folders = self.scan_folders()?;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &folders.customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let warnings = self.reconcile(&ledger, &folders.customers)?;
         if !warnings
             .iter()
             .any(|warning| warning.customer == customer && warning.can_restore)
         {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         ledger
-            .restore_marker(&self.proof_folder, customer)
+            .restore_marker(self.namespace, &self.proof_folder, customer)
             .map_err(|e| self.ledger_error(&e))
     }
 
-    /// Explicitly associates a folder with a selected existing Customer Post.
+    /// Explicitly associates a folder with a selected existing Customer (or
+    /// Supplier) Post.
     pub fn resolve_customer_identity(
         &self,
         customer: &str,
@@ -937,9 +932,7 @@ impl UploadEngine {
     ) -> Result<(), EngineError> {
         let folders = self.scan_folders()?;
         let ledger = self.open_ledger()?;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &folders.customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let warnings = self.reconcile(&ledger, &folders.customers)?;
         let target_warning = warnings.iter().any(|warning| {
             warning.customer == customer
                 && matches!(
@@ -952,7 +945,7 @@ impl UploadEngine {
         let target_linked = historical.is_some()
             && !warnings.iter().any(|w| w.customer == customer)
             && ledger
-                .customer_post(customer)
+                .archive_post(self.namespace, customer)
                 .map_err(|e| self.ledger_error(&e))?
                 .as_ref()
                 == Some(post);
@@ -965,15 +958,20 @@ impl UploadEngine {
             || !(target_warning || target_linked)
             || !historical_missing
             || !self
-                .forum
-                .list_customer_posts()?
+                .list_archive_posts()?
                 .iter()
                 .any(|candidate| &candidate.id == post)
         {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         ledger
-            .resolve_identity(&self.proof_folder, customer, post, historical)
+            .resolve_identity(
+                self.namespace,
+                &self.proof_folder,
+                customer,
+                post,
+                historical,
+            )
             .map_err(|e| self.ledger_error(&e))
     }
 
@@ -981,17 +979,43 @@ impl UploadEngine {
     pub fn acknowledge_missing_customer(&self, customer: &str) -> Result<(), EngineError> {
         let folders = self.scan_folders()?;
         let ledger = self.open_ledger()?;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &folders.customers)
-            .map_err(|e| self.ledger_error(&e))?;
+        let warnings = self.reconcile(&ledger, &folders.customers)?;
         if !warnings.iter().any(|warning| {
             warning.customer == customer && warning.problem == IdentityProblem::MissingFolder
         }) {
-            return Err(Notice::new("error-customer-identity").into());
+            return Err(self.identity_error());
         }
         ledger
-            .acknowledge_missing(customer)
+            .acknowledge_missing(self.namespace, customer)
             .map_err(|e| self.ledger_error(&e))
+    }
+
+    /// Reconciles the folders' identity markers with this archive's links.
+    fn reconcile(
+        &self,
+        ledger: &UploadLedger,
+        names: &[String],
+    ) -> Result<Vec<IdentityWarning>, EngineError> {
+        ledger
+            .reconcile_identity(self.namespace, &self.proof_folder, names)
+            .map_err(|e| self.ledger_error(&e))
+    }
+
+    /// Staff must resolve this archive's identity notices first.
+    fn identity_error(&self) -> EngineError {
+        Notice::new(match self.namespace {
+            UploadNamespace::Customer => "error-customer-identity",
+            UploadNamespace::Supplier => "error-supplier-identity",
+        })
+        .into()
+    }
+
+    /// Every post of this archive's forum, active and archived.
+    fn list_archive_posts(&self) -> Result<Vec<CustomerPost>, EngineError> {
+        Ok(match self.namespace {
+            UploadNamespace::Customer => self.forum.list_customer_posts()?,
+            UploadNamespace::Supplier => self.forum.list_supplier_posts()?,
+        })
     }
 
     fn scan_folders(&self) -> Result<proof_folder::FolderScan, EngineError> {
@@ -1009,10 +1033,15 @@ impl UploadEngine {
         Option<EngineError>,
     ) {
         let customers: Vec<_> = customers.iter().map(String::as_str).collect();
-        let posts = match self.forum.list_customer_posts() {
+        let posts = match self.list_archive_posts() {
             Ok(posts) => posts,
-            Err(error) => return (Vec::new(), Vec::new(), Some(error.into())),
+            Err(error) => return (Vec::new(), Vec::new(), Some(error)),
         };
+        // Name-similarity warnings are a Customer rule; Supplier Posts are
+        // only candidates for resolving identity notices.
+        if self.namespace != UploadNamespace::Customer {
+            return (Vec::new(), posts, None);
+        }
         let mut warnings = Vec::new();
         for customer in customers {
             for post in &posts {

@@ -53,10 +53,10 @@ pub fn run(options: Options) {
                 last_error: None,
                 upload_problems: Default::default(),
                 organizer_attention: false,
-                identity_attention: false,
-                identity_state: attention::IdentityState::default(),
+                identity_attention: [false; 2],
+                identity_state: Default::default(),
                 attention_scan_running: false,
-                identity_revision: 0,
+                identity_revision: [0; 2],
                 organizer_revision: 0,
                 notification_gate: attention::NotificationGate::default(),
                 pending_modal: attention::PendingModal::default(),
@@ -107,10 +107,12 @@ struct Shell {
     /// window and the tray tooltip until a pass of that archive succeeds.
     upload_problems: uploads::UploadProblems,
     organizer_attention: bool,
-    identity_attention: bool,
-    identity_state: attention::IdentityState,
+    /// Customer and Supplier identity attention, indexed by
+    /// [`UploadKind::index`]; neither affects the other.
+    identity_attention: [bool; 2],
+    identity_state: [attention::IdentityState; 2],
     attention_scan_running: bool,
-    identity_revision: u64,
+    identity_revision: [u64; 2],
     organizer_revision: u64,
     notification_gate: attention::NotificationGate,
     pending_modal: attention::PendingModal,
@@ -220,14 +222,20 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     attention::organizer_attention(settings.as_ref(), &ledger)
                 })();
                 let identity = include_identity.then(|| {
-                    attention::identity_attention(
-                        &settings_path(),
-                        &warehouse_delivery_proof::credentials::KeyringCredentialStore,
-                        || {
+                    let store = warehouse_delivery_proof::credentials::KeyringCredentialStore;
+                    [
+                        attention::identity_attention(&settings_path(), &store, || {
                             warehouse_delivery_proof::settings::upload_engine()
                                 .and_then(|engine| engine.scan_identity_attention())
-                        },
-                    )
+                                .map(Some)
+                        }),
+                        attention::identity_attention(&settings_path(), &store, || {
+                            match warehouse_delivery_proof::settings::supplier_upload_engine()? {
+                                Some(engine) => engine.scan_identity_attention().map(Some),
+                                None => Ok(None),
+                            }
+                        }),
+                    ]
                 });
                 (organizer, identity)
             })
@@ -250,18 +258,24 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     }
                 }
             }
-            if cx.global::<Shell>().identity_revision == identity_revision
-                && let Some(identity) = result.1
+            for (kind, identity) in UploadKind::ALL
+                .into_iter()
+                .zip(result.1.into_iter().flatten())
             {
+                let index = kind.index();
+                if cx.global::<Shell>().identity_revision[index] != identity_revision[index] {
+                    continue;
+                }
                 match identity {
-                    Ok(Some(scan)) => update_identity_attention(Ok(scan), cx),
+                    Ok(Some(scan)) => update_identity_attention(kind, Ok(scan), cx),
                     Ok(None) => {
                         let shell = cx.global_mut::<Shell>();
-                        shell.identity_state.unconfigured();
-                        shell.identity_attention = shell.identity_state.needs_attention();
+                        shell.identity_state[index].unconfigured();
+                        shell.identity_attention[index] =
+                            shell.identity_state[index].needs_attention();
                         tray::retranslate(cx);
                     }
-                    Err(error) => update_identity_attention(Err(error), cx),
+                    Err(error) => update_identity_attention(kind, Err(error), cx),
                 }
             }
         });
@@ -269,25 +283,35 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
     .detach();
 }
 
-/// Update the shared identity snapshot from any scan, preserving failed lookups.
+/// Update the Customer or Supplier identity snapshot from any scan of that
+/// archive, preserving failed lookups.
 pub(crate) fn update_identity_attention(
+    kind: UploadKind,
     result: Result<
         warehouse_delivery_proof::upload_engine::IdentityAttentionScan,
         warehouse_delivery_proof::upload_engine::EngineError,
     >,
     cx: &mut App,
 ) {
+    let index = kind.index();
     if let Err(error) = &result {
-        log::warn!("cannot refresh Customer identity attention: {error}");
+        let archive = match kind {
+            UploadKind::Customer => "Customer",
+            UploadKind::Supplier => "Supplier",
+        };
+        log::warn!("cannot refresh {archive} identity attention: {error}");
     }
-    cx.global_mut::<Shell>().identity_revision += 1;
-    let state = &mut cx.global_mut::<Shell>().identity_state;
+    cx.global_mut::<Shell>().identity_revision[index] += 1;
+    let state = &mut cx.global_mut::<Shell>().identity_state[index];
     let new = state.apply(result.map_err(|_| ()));
     let attention = state.needs_attention();
-    cx.global_mut::<Shell>().identity_attention = attention;
+    cx.global_mut::<Shell>().identity_attention[index] = attention;
     tray::retranslate(cx);
     if new {
-        let message = cx.t("identity-attention-notice");
+        let message = cx.t(match kind {
+            UploadKind::Customer => "identity-attention-notice",
+            UploadKind::Supplier => "supplier-identity-attention-notice",
+        });
         send_attention(message.to_string(), cx);
     }
 }
