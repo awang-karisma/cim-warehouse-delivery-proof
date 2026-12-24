@@ -285,18 +285,10 @@ intake-folder-unset = Not configured
 intake-folder-choose = Choose folder
 intake-scan = Scan Photo Intake Folder
 intake-scanning = Scanning for Proof Photos...
-intake-review-heading = Intake review
 intake-review-empty = No Proof Photos found in the Photo Intake Folder.
-intake-copy-path = Copy path
-intake-review-count = { $count ->
-    [one] One Proof Photo found
-   *[other] { $count } Proof Photos found
-    }
 intake-scan-error = Could not scan { $path }: { $detail }
 intake-folder-overlap = Choose a Photo Intake Folder separate from the Proof Folder and not inside a managed output folder: { $path }
 intake-holding-overlap = Choose a Photo Holding Folder outside the Photo Intake Folder: { $path }
-intake-group-heading = Review group { $number } — { $date }
-intake-unknown-date = Date unknown
 intake-warning-missing-date = Missing date
 intake-warning-missing-time = Missing capture time
 intake-warning-conflict = Filename and EXIF disagree
@@ -336,9 +328,6 @@ tray-supplier-identity-attention = Supplier identity needs attention
 supplier-identity-attention-notice = Supplier identity needs attention. Open Needs attention to resolve it.
 
 intake-session-error = Could not start the organization session: { $detail }
-intake-customer-input = New Customer name
-intake-check-customer = Check similar Customers
-intake-check-first = Check similar Customers before creating a Customer.
 intake-similar = Similar Customers — select an existing Customer or explicitly create a new one
 intake-create-customer = Create new Customer
 intake-link-post = Link existing Customer Post
@@ -367,14 +356,7 @@ intake-final-reviewing = Checking Customer Posts and delivery details…
 intake-session-results-heading = Results that need your attention
 intake-final-summary-heading = Final review
 intake-final-group = Group { $number }
-intake-edit-heading = Edit this session
-intake-group-summary = Customer: { $customer } · Date: { $date } · Staff: { $staff }
-intake-group-customer = Customer for this group
-intake-group-date = Delivery date: { $date }
-intake-group-staff = Responsible Staff: { $staff }
 intake-group-posts = Customer Post options
-intake-group-photos = Photos in this group
-intake-unassigned = Not assigned
 intake-group-block-customer = Group { $number }: choose a Customer.
 intake-group-block-date = Group { $number }: confirm a Delivery Date.
 intake-group-block-failure = { $path }: { $detail }
@@ -384,15 +366,7 @@ intake-blockers-heading = { $count ->
     }
 intake-no-obvious-blockers = No missing Customer or Delivery Date. Final review will check Customer Posts too.
 intake-no-blockers = No blockers found. You can confirm this organization.
-intake-date-input = Delivery Date (YYYY-MM-DD)
-intake-set-date = Confirm or override Delivery Date
-intake-invalid-date = Enter a valid date in YYYY-MM-DD format.
-intake-staff-input = Responsible Staff (leave blank to clear)
-intake-session-staff = Set session Responsible Staff
-intake-set-override = Set group staff override
 intake-merge = Merge with next group
-intake-split = Split before this photo
-intake-move-to = Move to group { $number }
 intake-cancel-session = Cancel session
 intake-final-review = Review before confirmation
 intake-final-instruction = Review the summary and resolve any blockers before confirming to move the photos.
@@ -400,7 +374,6 @@ intake-confirm-session = Confirm and move photos
 intake-final-back = Back to editing
 intake-retry-session = Retry moving photos
 intake-hold-group = Hold this group
-intake-hold-photo = Hold this photo
 intake-to-hold = To be held
 intake-held-notice = Photo needs review
 intake-move-failure = Photo could not be moved; retry
@@ -413,6 +386,44 @@ intake-attention-notice = Photo organization needs attention.
 intake-held-menu = Held Photos
 intake-new-menu = Intake
 intake-held-start = Review selected photos
+intake-groups-heading = Groups ({ $count })
+intake-group-number = Group { $number }
+intake-no-customer = (no Customer yet)
+intake-no-date = no date yet
+intake-no-staff = no staff
+intake-photo-count = { $count ->
+    [one] 1 photo
+   *[other] { $count } photos
+    }
+intake-status-ready = Ready
+intake-status-warning = Warning
+intake-status-incomplete = Incomplete
+intake-field-customer = Customer
+intake-field-date = Date
+intake-field-staff = Responsible Staff
+intake-customer-placeholder = Choose a Customer…
+intake-customer-search = Search, or type a new Customer…
+intake-customer-create-label = Create a new Customer from the typed name
+intake-date-placeholder = Choose a date
+intake-staff-placeholder = Choose staff
+intake-staff-search = Search, or type a staff name…
+intake-staff-add-label = Add the typed staff name
+intake-session-staff-label = Staff for every group
+intake-select-all = Select all
+intake-select-none = Clear selection
+intake-split-here = Split here
+intake-split-tooltip = The first selected photo and every photo after it become a new group
+intake-move-menu = Move to
+intake-move-target = Group { $number } · { $customer }
+intake-hold-picked = Hold selected photos
+intake-picked-count = { $count } selected
+intake-warning-title = Check the date
+intake-warning-count = { $count ->
+    [one] 1 photo
+   *[other] { $count } photos
+    }: { $warning }
+intake-date-confirm = This date is right
+intake-thumbnail-failed = Can't be shown
 intake-held-empty = No held photos to review.
 
 ## Supplier receipts

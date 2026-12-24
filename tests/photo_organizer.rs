@@ -1998,3 +1998,30 @@ fn failed_upload_of_organized_photo_remains_pending_and_retries() {
     assert_eq!(engine.upload_pass().unwrap().uploaded_photos, 1);
     assert_eq!(forum.customer_posts()[0].messages[1].attachments.len(), 1);
 }
+
+#[test]
+fn a_warned_date_needs_review_until_it_is_confirmed_for_the_current_date() {
+    let (temp, settings) = fixture();
+    file(&temp.path().join("intake"), "20260101.jpg");
+    file(&temp.path().join("intake"), "20260101_100000.jpg");
+    let review = photo_organizer::scan_intake(&settings).unwrap().unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(review, vec![]);
+    let warned = session
+        .groups
+        .iter()
+        .position(|group| group.photos.iter().any(|photo| !photo.warnings.is_empty()))
+        .unwrap();
+    assert!(session.date_needs_review(warned));
+    session
+        .confirm_date(warned, jiff::civil::date(2026, 1, 1))
+        .unwrap();
+    assert!(!session.date_needs_review(warned));
+    session
+        .confirm_date(warned, jiff::civil::date(2026, 1, 2))
+        .unwrap();
+    assert!(!session.date_needs_review(warned), "confirmed again");
+    session.groups[warned].date = Some(jiff::civil::date(2026, 1, 3));
+    assert!(session.date_needs_review(warned), "the date changed since");
+    assert!(!session.date_needs_review(99));
+    assert_eq!(session.holding_root(), None);
+}

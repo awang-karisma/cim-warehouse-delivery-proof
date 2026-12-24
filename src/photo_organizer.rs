@@ -643,6 +643,26 @@ impl OrganizationSession {
         Ok(())
     }
 
+    /// Whether group `index` holds photos with warnings whose Delivery Date
+    /// has not been confirmed with [`confirm_date`](Self::confirm_date) for
+    /// the group's current date. Final review blocks such a group.
+    pub fn date_needs_review(&self, index: usize) -> bool {
+        self.groups.get(index).is_some_and(|group| {
+            group.photos.iter().any(|photo| {
+                !photo.warnings.is_empty()
+                    && (group.date.is_none()
+                        || self.reviewed_dates.get(&photo.path) != group.date.as_ref())
+            })
+        })
+    }
+
+    /// The Photo Holding Folder this session's photo paths are relative to,
+    /// for a review of held photos; `None` when they are relative to the
+    /// Photo Intake Folder.
+    pub fn holding_root(&self) -> Option<&Path> {
+        self.holding_root.as_deref()
+    }
+
     pub fn set_session_staff(&mut self, staff: Option<String>) {
         self.session_staff = staff;
     }

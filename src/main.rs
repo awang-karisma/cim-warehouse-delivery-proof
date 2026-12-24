@@ -20,6 +20,7 @@ mod heic_only;
 mod i18n;
 mod paths;
 mod photo_organizer_view;
+mod photo_review;
 mod preferences;
 mod settings_view;
 mod setup;

@@ -128,7 +128,7 @@ impl MainWindow {
             attention,
             deliveries,
             supplier,
-            photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
+            photo_organizer: cx.new(PhotoOrganizerView::new),
             settings: cx.new(|cx| SettingsView::new(window, cx)),
         }
     }
@@ -384,9 +384,10 @@ impl Render for MainWindow {
         let scroll = &self.page_scroll[self.page.index()];
         let body = if matches!(
             self.page,
-            Page::Deliveries | Page::SupplierReceipts | Page::Settings
+            Page::PhotoIntake | Page::Deliveries | Page::SupplierReceipts | Page::Settings
         ) {
-            // These pages have a definite height and lay themselves out: an
+            // These pages have a definite height and lay themselves out: Foto
+            // Masuk's group list and photo grid scroll by themselves, an
             // archive's table fills it and its detail scrolls by itself, and
             // Pengaturan has its own sidebar and scrolls its own pages.
             div()
