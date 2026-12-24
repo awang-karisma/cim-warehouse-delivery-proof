@@ -46,6 +46,17 @@ pub struct Settings {
     pub start_on_boot: bool,
     #[serde(default)]
     pub photo_intake: PhotoIntakeSettings,
+    /// Optional supplier receipt archive. Customer-only installs leave this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<SupplierSettings>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplierSettings {
+    pub supplier_folder: PathBuf,
+    /// A distinct forum channel on the same Discord server.
+    pub supplier_proof_forum_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -98,6 +109,7 @@ impl Settings {
             .map_err(|_| Notice::new(keys::ERROR_SETTINGS_MISSING).arg("path", path.display()))?;
         let settings: Self = serde_json::from_slice(&bytes).map_err(|e| invalid(path, e))?;
         settings.time_zone(path)?;
+        settings.validate_supplier(path)?;
         Ok(settings)
     }
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -113,6 +125,23 @@ impl Settings {
             Some(name) => TimeZone::get(name).map_err(|e| invalid(path, e)),
             None => Ok(TimeZone::system()),
         }
+    }
+
+    fn validate_supplier(&self, path: &Path) -> Result<(), EngineError> {
+        let Some(supplier) = &self.supplier else {
+            return Ok(());
+        };
+        if supplier.supplier_folder.as_os_str().is_empty()
+            || supplier.supplier_proof_forum_id.trim().is_empty()
+            || supplier.supplier_folder == self.proof_folder
+            || supplier.supplier_proof_forum_id.trim() == self.proof_forum_id.trim()
+        {
+            return Err(invalid(
+                path,
+                "supplier folder and forum must be configured and distinct",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -168,6 +197,27 @@ pub fn upload_engine() -> Result<UploadEngine, EngineError> {
     ))
 }
 
+/// Builds the optional Supplier receipt engine. Customer-only installations
+/// return `Ok(None)` and never need supplier folders or Discord permissions.
+pub fn supplier_upload_engine() -> Result<Option<UploadEngine>, EngineError> {
+    let path = settings_path();
+    let settings = Settings::load(&path)?;
+    let Some(supplier) = settings.supplier.as_ref() else {
+        return Ok(None);
+    };
+    let store = crate::credentials::KeyringCredentialStore;
+    let token = stored_bot_token(&store)?;
+    crate::activity_log::redact(&token);
+    let forum = DiscordProofForum::new(&token, &settings.server_id, &settings.proof_forum_id)
+        .with_supplier_forum(&supplier.supplier_proof_forum_id);
+    Ok(Some(UploadEngine::new_supplier(
+        supplier.supplier_folder.clone(),
+        Arc::new(forum),
+        database_path(),
+        Arc::new(SystemClock::new(settings.time_zone(&path)?)),
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +245,7 @@ mod tests {
                 time_zone: Some("Asia/Makassar".into()),
                 start_on_boot: true,
                 photo_intake: PhotoIntakeSettings::default(),
+                supplier: None,
             }
         );
     }

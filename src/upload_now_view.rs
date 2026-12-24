@@ -25,19 +25,30 @@ pub struct UploadNowView {
     result: Option<Notice>,
     /// Per-photo problems of the last pass, shown under the result line.
     photo_errors: Vec<Notice>,
+    supplier: bool,
 }
 
 impl EventEmitter<UploadPassFinished> for UploadNowView {}
 
 impl UploadNowView {
     pub fn new(make_engine: MakeEngine) -> Self {
+        Self::with_kind(make_engine, false)
+    }
+
+    pub fn new_supplier(make_engine: MakeEngine) -> Self {
+        Self::with_kind(make_engine, true)
+    }
+
+    fn with_kind(make_engine: MakeEngine, supplier: bool) -> Self {
         Self {
             make_engine,
             running: false,
             result: None,
             photo_errors: Vec::new(),
+            supplier,
         }
     }
+
     fn upload_now(&mut self, cx: &mut Context<Self>) {
         if self.running {
             return;
@@ -81,7 +92,11 @@ impl UploadNowView {
 impl Render for UploadNowView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let result_line = if self.running {
-            Some(cx.message(&Message::from(&Notice::new(keys::UPLOAD_NOW_RUNNING))))
+            Some(cx.t(if self.supplier {
+                "supplier-upload-running"
+            } else {
+                "upload-now-running"
+            }))
         } else {
             self.result
                 .as_ref()
@@ -95,17 +110,26 @@ impl Render for UploadNowView {
                 .map(|notice| Label::new(cx.message(&Message::from(notice))))
                 .collect()
         };
+        let button_label = if self.supplier {
+            cx.t("supplier-upload-button")
+        } else {
+            cx.message(&Message::from(&Notice::new(keys::UPLOAD_NOW_BUTTON)))
+        };
         div()
             .flex()
             .flex_col()
             .gap_3()
             .p_4()
             .child(
-                Button::new("upload-now")
-                    .primary()
-                    .label(cx.message(&Message::from(&Notice::new(keys::UPLOAD_NOW_BUTTON))))
-                    .loading(self.running)
-                    .on_click(cx.listener(|view, _, _, cx| view.upload_now(cx))),
+                Button::new(if self.supplier {
+                    "supplier-upload-now"
+                } else {
+                    "upload-now"
+                })
+                .primary()
+                .label(button_label)
+                .loading(self.running)
+                .on_click(cx.listener(|view, _, _, cx| view.upload_now(cx))),
             )
             .children(result_line.map(Label::new))
             .children(photo_errors)

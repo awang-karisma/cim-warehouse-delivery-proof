@@ -27,18 +27,29 @@ use crate::i18n::{self, Language, Message};
 use crate::shell::Translate;
 use crate::upload_now_view::MakeEngine;
 
-fn unplaced_reason(reason: &UnplacedReason) -> Message {
-    match reason {
-        UnplacedReason::Root => Message::new("unplaced-reason-root"),
-        UnplacedReason::CustomerFolder => Message::new("unplaced-reason-customer-folder"),
-        UnplacedReason::InvalidDateFormat => Message::new("unplaced-reason-invalid-date-format"),
-        UnplacedReason::ImpossibleDate => Message::new("unplaced-reason-impossible-date"),
-        UnplacedReason::FutureDate => Message::new("unplaced-reason-future-date"),
-        UnplacedReason::TooDeep => Message::new("unplaced-reason-too-deep"),
-        UnplacedReason::CustomerNameTooLong => {
-            Message::new("unplaced-reason-customer-name-too-long")
+fn unplaced_reason(reason: &UnplacedReason, supplier: bool) -> Message {
+    let key = match reason {
+        UnplacedReason::Root => "unplaced-reason-root",
+        UnplacedReason::CustomerFolder => "unplaced-reason-customer-folder",
+        UnplacedReason::InvalidDateFormat => "unplaced-reason-invalid-date-format",
+        UnplacedReason::ImpossibleDate => "unplaced-reason-impossible-date",
+        UnplacedReason::FutureDate => "unplaced-reason-future-date",
+        UnplacedReason::TooDeep => "unplaced-reason-too-deep",
+        UnplacedReason::CustomerNameTooLong => "unplaced-reason-customer-name-too-long",
+    };
+    Message::new(if supplier {
+        match key {
+            "unplaced-reason-root" => "supplier-unplaced-reason-root",
+            "unplaced-reason-customer-folder" => "supplier-unplaced-reason-supplier-folder",
+            "unplaced-reason-invalid-date-format" => "supplier-unplaced-reason-invalid-date-format",
+            "unplaced-reason-impossible-date" => "supplier-unplaced-reason-impossible-date",
+            "unplaced-reason-future-date" => "supplier-unplaced-reason-future-date",
+            "unplaced-reason-too-deep" => "supplier-unplaced-reason-too-deep",
+            _ => "supplier-unplaced-reason-name-too-long",
         }
-    }
+    } else {
+        key
+    })
 }
 
 /// A date written out in the active language, e.g. "17 Desember 2026".
@@ -79,14 +90,16 @@ pub struct DeliveriesTable {
     rows: Vec<DeliveryRow>,
     query: Query,
     shown: Vec<usize>,
+    supplier: bool,
 }
 
 impl DeliveriesTable {
-    fn new() -> Self {
+    fn new(supplier: bool) -> Self {
         Self {
             rows: Vec::new(),
             query: Query::default(),
             shown: Vec::new(),
+            supplier,
         }
     }
 
@@ -110,6 +123,9 @@ impl DeliveriesTable {
             _ => ColumnSort::Default,
         }
     }
+    fn text_key(&self, customer: &'static str, supplier: &'static str) -> &'static str {
+        if self.supplier { supplier } else { customer }
+    }
 }
 
 impl TableDelegate for DeliveriesTable {
@@ -123,24 +139,44 @@ impl TableDelegate for DeliveriesTable {
 
     fn column(&self, col_ix: usize, cx: &App) -> Column {
         match COLUMNS[col_ix] {
-            Col::Customer => Column::new("customer", cx.t("deliveries-column-customer"))
-                .width(px(220.))
-                .sort(self.sort_of(SortColumn::Customer)),
-            Col::DeliveryDate => {
-                Column::new("delivery-date", cx.t("deliveries-column-delivery-date"))
-                    .width(px(170.))
-                    .sort(self.sort_of(SortColumn::DeliveryDate))
-            }
-            Col::Photos => Column::new("photos", cx.t("deliveries-column-photos"))
-                .width(px(70.))
-                .text_right(),
-            Col::Pending => Column::new("pending", cx.t("deliveries-column-pending"))
-                .width(px(90.))
-                .text_right(),
-            Col::Status => Column::new("status", cx.t("deliveries-column-status")).width(px(150.)),
-            Col::Discord => Column::new("discord", cx.t("deliveries-column-discord"))
-                .width(px(110.))
-                .selectable(false),
+            Col::Customer => Column::new(
+                "customer",
+                cx.t(self.text_key("deliveries-column-customer", "supplier-column-supplier")),
+            )
+            .width(px(220.))
+            .sort(self.sort_of(SortColumn::Customer)),
+            Col::DeliveryDate => Column::new(
+                "delivery-date",
+                cx.t(self.text_key(
+                    "deliveries-column-delivery-date",
+                    "supplier-column-arrival-date",
+                )),
+            )
+            .width(px(170.))
+            .sort(self.sort_of(SortColumn::DeliveryDate)),
+            Col::Photos => Column::new(
+                "photos",
+                cx.t(self.text_key("deliveries-column-photos", "supplier-column-photos")),
+            )
+            .width(px(70.))
+            .text_right(),
+            Col::Pending => Column::new(
+                "pending",
+                cx.t(self.text_key("deliveries-column-pending", "supplier-column-pending")),
+            )
+            .width(px(90.))
+            .text_right(),
+            Col::Status => Column::new(
+                "status",
+                cx.t(self.text_key("deliveries-column-status", "supplier-column-status")),
+            )
+            .width(px(150.)),
+            Col::Discord => Column::new(
+                "discord",
+                cx.t(self.text_key("deliveries-column-discord", "supplier-column-discord")),
+            )
+            .width(px(110.))
+            .selectable(false),
         }
     }
 
@@ -186,7 +222,7 @@ impl TableDelegate for DeliveriesTable {
                 .into_any_element(),
             // In a row of their own, so the tag and the link keep their width.
             Col::Status => h_flex()
-                .child(status_tag(row.status, cx))
+                .child(status_tag_kind(row.status, self.supplier, cx))
                 .into_any_element(),
             Col::Discord => match row.customer_post_url.clone() {
                 Some(url) => h_flex()
@@ -195,7 +231,10 @@ impl TableDelegate for DeliveriesTable {
                             .link()
                             .small()
                             .icon(Icon::new(IconName::ExternalLink))
-                            .label(cx.t("deliveries-open-in-discord"))
+                            .label(cx.t(self.text_key(
+                                "deliveries-open-in-discord",
+                                "supplier-open-in-discord",
+                            )))
                             .tooltip(url.clone())
                             .on_click(move |_, _, cx| {
                                 // The link, not the row: don't open the detail view too.
@@ -236,9 +275,9 @@ impl TableDelegate for DeliveriesTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let key = if self.rows.is_empty() {
-            "deliveries-empty"
+            self.text_key("deliveries-empty", "supplier-empty")
         } else {
-            "deliveries-none-match"
+            self.text_key("deliveries-none-match", "supplier-none-match")
         };
         h_flex()
             .size_full()
@@ -248,15 +287,24 @@ impl TableDelegate for DeliveriesTable {
     }
 }
 
-/// The status as a coloured tag.
-pub fn status_tag(status: DeliveryStatus, cx: &App) -> Tag {
+pub(crate) fn status_tag_kind(status: DeliveryStatus, supplier: bool, cx: &App) -> Tag {
     let tag = match status {
         DeliveryStatus::Uploaded => Tag::success(),
         DeliveryStatus::Pending => Tag::warning(),
         DeliveryStatus::Error => Tag::danger(),
         DeliveryStatus::Empty => Tag::secondary(),
     };
-    tag.small().child(cx.t(status.key()))
+    let key = if supplier {
+        match status {
+            DeliveryStatus::Uploaded => "supplier-status-uploaded",
+            DeliveryStatus::Pending => "supplier-status-pending",
+            DeliveryStatus::Error => "supplier-status-error",
+            DeliveryStatus::Empty => "supplier-status-empty",
+        }
+    } else {
+        status.key()
+    };
+    tag.small().child(cx.t(key))
 }
 
 pub struct DeliveriesView {
@@ -276,14 +324,32 @@ pub struct DeliveriesView {
     rescan: bool,
     /// The language the column titles and placeholders were last set in.
     language: Option<Language>,
+    supplier: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl DeliveriesView {
     /// Builds the section and starts the first scan.
     pub fn new(make_engine: MakeEngine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_kind(make_engine, window, cx, false)
+    }
+
+    pub fn new_supplier(
+        make_engine: MakeEngine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_kind(make_engine, window, cx, true)
+    }
+
+    fn new_kind(
+        make_engine: MakeEngine,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        supplier: bool,
+    ) -> Self {
         let table = cx.new(|cx| {
-            TableState::new(DeliveriesTable::new(), window, cx)
+            TableState::new(DeliveriesTable::new(supplier), window, cx)
                 .col_movable(false)
                 .row_selectable(true)
         });
@@ -322,6 +388,7 @@ impl DeliveriesView {
             scanning: false,
             rescan: false,
             language: None,
+            supplier,
             _subscriptions: subscriptions,
         };
         view.scan(cx);
@@ -570,7 +637,13 @@ impl DeliveriesView {
         let Some(row) = self.table.read(cx).delegate().row(row_ix).cloned() else {
             return;
         };
-        let detail = cx.new(|_| DeliveryDetailView::new(row));
+        let detail = cx.new(|_| {
+            if self.supplier {
+                DeliveryDetailView::new_supplier(row)
+            } else {
+                DeliveryDetailView::new(row)
+            }
+        });
         let subscription = cx.subscribe_in(
             &detail,
             window,
@@ -596,7 +669,11 @@ impl DeliveriesView {
             return;
         }
         self.language = Some(language);
-        let placeholder = cx.t("deliveries-filter-customer");
+        let placeholder = cx.t(if self.supplier {
+            "supplier-filter-supplier"
+        } else {
+            "deliveries-filter-customer"
+        });
         self.customer_filter.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx)
         });
@@ -617,7 +694,11 @@ impl DeliveriesView {
                         .small()
                         .cleanable(true)
                         .number_of_months(2)
-                        .placeholder(cx.t("deliveries-filter-dates")),
+                        .placeholder(cx.t(if self.supplier {
+                            "supplier-filter-dates"
+                        } else {
+                            "deliveries-filter-dates"
+                        })),
                 ),
             )
             .child(div().flex_1())
@@ -626,7 +707,11 @@ impl DeliveriesView {
                     .small()
                     .outline()
                     .icon(Icon::new(IconName::RefreshCw))
-                    .label(cx.t("deliveries-scan-button"))
+                    .label(cx.t(if self.supplier {
+                        "supplier-scan-button"
+                    } else {
+                        "deliveries-scan-button"
+                    }))
                     .loading(self.scanning)
                     .on_click(cx.listener(|view, _, _, cx| view.scan(cx))),
             )
@@ -639,16 +724,24 @@ impl DeliveriesView {
             );
         }
         if self.scanning {
-            return Some(Label::new(cx.t("deliveries-scanning")));
+            return Some(Label::new(cx.t(if self.supplier {
+                "supplier-scanning"
+            } else {
+                "deliveries-scanning"
+            })));
         }
         let table = self.table.read(cx).delegate();
         let total = table.rows.len();
         (total > 0).then(|| {
             Label::new(
                 cx.message(
-                    &Message::new("deliveries-shown")
-                        .arg("shown", table.shown.len())
-                        .arg("total", total),
+                    &Message::new(if self.supplier {
+                        "supplier-shown"
+                    } else {
+                        "deliveries-shown"
+                    })
+                    .arg("shown", table.shown.len())
+                    .arg("total", total),
                 ),
             )
             .text_color(cx.theme().muted_foreground)
@@ -659,10 +752,18 @@ impl DeliveriesView {
         let scan = self.scan.as_ref();
         let mut section = v_flex()
             .gap_2()
-            .child(div().text_lg().child(cx.t("unplaced-heading")));
+            .child(div().text_lg().child(cx.t(if self.supplier {
+                "supplier-unplaced-heading"
+            } else {
+                "unplaced-heading"
+            })));
         if let Some(scan) = scan {
             if scan.unplaced_photos.is_empty() {
-                section = section.child(Label::new(cx.t("unplaced-empty")));
+                section = section.child(Label::new(cx.t(if self.supplier {
+                    "supplier-unplaced-empty"
+                } else {
+                    "unplaced-empty"
+                })));
             }
             for photo in &scan.unplaced_photos {
                 section = section.child(
@@ -670,7 +771,7 @@ impl DeliveriesView {
                         .gap_1()
                         .child(div().child(photo.path.to_string_lossy().into_owned()))
                         .child(
-                            Label::new(cx.message(&unplaced_reason(&photo.reason)))
+                            Label::new(cx.message(&unplaced_reason(&photo.reason, self.supplier)))
                                 .text_color(cx.theme().muted_foreground),
                         ),
                 );

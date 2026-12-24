@@ -25,6 +25,22 @@ pub struct UploadedPhoto {
     pub local_path: PathBuf,
 }
 
+/// Independent upload archives share one SQLite file but never share history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadNamespace {
+    Customer,
+    Supplier,
+}
+
+impl UploadNamespace {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Customer => "customer",
+            Self::Supplier => "supplier",
+        }
+    }
+}
+
 pub struct UploadLedger {
     connection: Connection,
 }
@@ -120,10 +136,26 @@ impl UploadLedger {
     }
 
     pub fn customer_post(&self, customer: &str) -> io::Result<Option<CustomerPostId>> {
+        self.archive_post(UploadNamespace::Customer, customer)
+    }
+
+    pub fn supplier_post(&self, supplier: &str) -> io::Result<Option<CustomerPostId>> {
+        self.archive_post(UploadNamespace::Supplier, supplier)
+    }
+
+    pub fn archive_post(
+        &self,
+        namespace: UploadNamespace,
+        name: &str,
+    ) -> io::Result<Option<CustomerPostId>> {
+        let (table, column) = match namespace {
+            UploadNamespace::Customer => ("customer_posts", "customer"),
+            UploadNamespace::Supplier => ("supplier_posts", "supplier"),
+        };
         self.connection
             .query_row(
-                "SELECT post_id FROM customer_posts WHERE customer = ?1",
-                [customer],
+                &format!("SELECT post_id FROM {table} WHERE {column} = ?1"),
+                [name],
                 |row| row.get(0),
             )
             .optional()
@@ -251,14 +283,31 @@ impl UploadLedger {
         customer: &str,
         post: &CustomerPostId,
     ) -> io::Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO customer_posts (customer, post_id) VALUES (?1, ?2)
-                 ON CONFLICT (customer) DO UPDATE SET post_id = excluded.post_id",
-                (customer, &post.0),
-            )
-            .map(drop)
-            .map_err(io_error)
+        self.record_archive_post(UploadNamespace::Customer, customer, post)
+    }
+
+    pub fn record_supplier_post(
+        &mut self,
+        supplier: &str,
+        post: &CustomerPostId,
+    ) -> io::Result<()> {
+        self.record_archive_post(UploadNamespace::Supplier, supplier, post)
+    }
+
+    pub fn record_archive_post(
+        &mut self,
+        namespace: UploadNamespace,
+        name: &str,
+        post: &CustomerPostId,
+    ) -> io::Result<()> {
+        let (table, column) = match namespace {
+            UploadNamespace::Customer => ("customer_posts", "customer"),
+            UploadNamespace::Supplier => ("supplier_posts", "supplier"),
+        };
+        self.connection.execute(
+            &format!("INSERT INTO {table} ({column}, post_id) VALUES (?1, ?2) ON CONFLICT ({column}) DO UPDATE SET post_id = excluded.post_id"),
+            (name, &post.0),
+        ).map(drop).map_err(io_error)
     }
 
     pub fn is_uploaded(
@@ -267,30 +316,65 @@ impl UploadLedger {
         delivery_date: Date,
         content_hash: &str,
     ) -> io::Result<bool> {
-        self.connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM uploaded_photos
-                 WHERE delivery_date = ?2 AND content_hash = ?3 AND (
-                   post_id = (SELECT post_id FROM customer_posts WHERE customer = ?1)
-                   OR (post_id IS NULL AND customer = ?1)))",
-                (customer, delivery_date.to_string(), content_hash),
-                |row| row.get(0),
-            )
-            .map_err(io_error)
+        self.is_uploaded_in(
+            UploadNamespace::Customer,
+            customer,
+            delivery_date,
+            content_hash,
+        )
     }
 
-    /// Records photos Discord has confirmed, all or none.
-    pub fn record_uploaded(&mut self, photos: &[UploadedPhoto]) -> io::Result<()> {
-        let transaction = self.connection.transaction().map_err(io_error)?;
-        {
-            let mut insert = transaction
-                .prepare(
-                    "INSERT INTO uploaded_photos
-                     (customer, delivery_date, content_hash, message_id, attachment_id, local_path, post_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                             (SELECT post_id FROM customer_posts WHERE customer = ?1))",
+    pub fn is_uploaded_in(
+        &self,
+        namespace: UploadNamespace,
+        name: &str,
+        delivery_date: Date,
+        content_hash: &str,
+    ) -> io::Result<bool> {
+        match namespace {
+            UploadNamespace::Customer => self
+                .connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM uploaded_photos
+                     WHERE namespace = 'customer' AND delivery_date = ?2 AND content_hash = ?3 AND (
+                       post_id = (SELECT post_id FROM customer_posts WHERE customer = ?1)
+                       OR (post_id IS NULL AND customer = ?1)))",
+                    (name, delivery_date.to_string(), content_hash),
+                    |row| row.get(0),
                 )
-                .map_err(io_error)?;
+                .map_err(io_error),
+            UploadNamespace::Supplier => self
+                .connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM uploaded_photos
+                     WHERE namespace = 'supplier' AND customer = ?1 AND delivery_date = ?2 AND content_hash = ?3)",
+                    (name, delivery_date.to_string(), content_hash),
+                    |row| row.get(0),
+                )
+                .map_err(io_error),
+        }
+    }
+
+    /// Records photos Discord has confirmed, all or none, in the Customer namespace.
+    pub fn record_uploaded(&mut self, photos: &[UploadedPhoto]) -> io::Result<()> {
+        self.record_uploaded_in(UploadNamespace::Customer, photos)
+    }
+
+    pub fn record_uploaded_in(
+        &mut self,
+        namespace: UploadNamespace,
+        photos: &[UploadedPhoto],
+    ) -> io::Result<()> {
+        let transaction = self.connection.transaction().map_err(io_error)?;
+        let (table, column) = match namespace {
+            UploadNamespace::Customer => ("customer_posts", "customer"),
+            UploadNamespace::Supplier => ("supplier_posts", "supplier"),
+        };
+        {
+            let mut insert = transaction.prepare(&format!(
+                "INSERT INTO uploaded_photos (customer, delivery_date, content_hash, message_id, attachment_id, local_path, post_id, namespace)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT post_id FROM {table} WHERE {column} = ?1), ?7)"
+            )).map_err(io_error)?;
             for p in photos {
                 insert
                     .execute((
@@ -300,6 +384,7 @@ impl UploadLedger {
                         &p.message_id.0,
                         &p.attachment_id.0,
                         p.local_path.to_string_lossy(),
+                        namespace.as_str(),
                     ))
                     .map_err(io_error)?;
             }
@@ -359,6 +444,42 @@ mod tests {
             !reopened
                 .is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "abd")
                 .unwrap()
+        );
+    }
+
+    #[test]
+    fn supplier_history_is_independent_from_customer_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite3");
+        let mut ledger = UploadLedger::open(&path).unwrap();
+        ledger
+            .record_customer_post("Puskesmas Ubung", &CustomerPostId("10".into()))
+            .unwrap();
+        ledger
+            .record_supplier_post("Puskesmas Ubung", &CustomerPostId("20".into()))
+            .unwrap();
+        ledger.record_uploaded(&[photo("same-hash")]).unwrap();
+        ledger
+            .record_uploaded_in(UploadNamespace::Supplier, &[photo("same-hash")])
+            .unwrap();
+        assert!(
+            ledger
+                .is_uploaded("Puskesmas Ubung", date(2026, 12, 17), "same-hash")
+                .unwrap()
+        );
+        assert!(
+            ledger
+                .is_uploaded_in(
+                    UploadNamespace::Supplier,
+                    "Puskesmas Ubung",
+                    date(2026, 12, 17),
+                    "same-hash"
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            ledger.supplier_post("Puskesmas Ubung").unwrap(),
+            Some(CustomerPostId("20".into()))
         );
     }
 

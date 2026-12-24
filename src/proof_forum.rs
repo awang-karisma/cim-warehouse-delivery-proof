@@ -129,6 +129,27 @@ pub trait ProofForum: Send + Sync {
     /// The web address that opens the Customer Post in Discord. Built from
     /// ids alone, with no Discord call.
     fn customer_post_url(&self, post: &CustomerPostId) -> String;
+
+    /// Every Supplier Post in the configured Supplier Proof Forum.
+    /// Implementations that do not support suppliers retain the Customer
+    /// behavior, which keeps existing fake/central ports source-compatible.
+    fn list_supplier_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
+        self.list_customer_posts()
+    }
+
+    /// Creates a Supplier Post titled exactly `title`.
+    fn create_supplier_post(
+        &self,
+        title: &str,
+        first_message: &str,
+    ) -> Result<CustomerPost, ProofForumError> {
+        self.create_customer_post(title, first_message)
+    }
+
+    /// URL of a Supplier Post in the configured Supplier Proof Forum.
+    fn supplier_post_url(&self, post: &CustomerPostId) -> String {
+        self.customer_post_url(post)
+    }
 }
 
 /// Information needed to build the Discord bot invite link.

@@ -1,4 +1,4 @@
-//! The warehouse workbench: Deliveries, Photo Intake, and Settings.
+//! The warehouse workbench: Deliveries, Supplier Receipts, Photo Intake, and Settings.
 
 use std::sync::Arc;
 
@@ -7,6 +7,7 @@ use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
 use crate::deliveries::table_view::DeliveriesView;
 use crate::i18n::{Language, Message};
 use crate::photo_organizer_view::PhotoOrganizerView;
+use crate::supplier_view::SupplierView;
 use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::description_list::DescriptionList;
@@ -24,16 +25,23 @@ use warehouse_delivery_proof::settings::Settings;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Workspace {
     Deliveries,
+    SupplierReceipts,
     PhotoIntake,
     Settings,
 }
 
 impl Workspace {
-    const ALL: [Self; 3] = [Self::Deliveries, Self::PhotoIntake, Self::Settings];
+    const ALL: [Self; 4] = [
+        Self::Deliveries,
+        Self::SupplierReceipts,
+        Self::PhotoIntake,
+        Self::Settings,
+    ];
 
     fn key(self) -> &'static str {
         match self {
             Self::Deliveries => "workspace-deliveries",
+            Self::SupplierReceipts => "workspace-supplier-receipts",
             Self::PhotoIntake => "workspace-photo-intake",
             Self::Settings => "workspace-settings",
         }
@@ -48,6 +56,7 @@ pub(crate) struct MainWindow {
     workspace_scroll: [ScrollHandle; Workspace::ALL.len()],
     upload_now: Entity<UploadNowView>,
     deliveries: Entity<DeliveriesView>,
+    supplier: Entity<SupplierView>,
     photo_organizer: Entity<PhotoOrganizerView>,
 }
 
@@ -71,6 +80,7 @@ impl MainWindow {
             workspace_scroll: Workspace::ALL.map(|_| ScrollHandle::new()),
             upload_now,
             deliveries,
+            supplier: cx.new(|cx| SupplierView::new(window, cx)),
             photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
         }
     }
@@ -215,12 +225,16 @@ impl Render for MainWindow {
         let hint = cx.message(&Message::new("window-close-hint").arg("app", DISPLAY_NAME));
         let page = match self.workspace {
             Workspace::Deliveries => self.deliveries_page(cx).into_any_element(),
+            Workspace::SupplierReceipts => self.supplier.clone().into_any_element(),
             Workspace::PhotoIntake => self.photo_organizer.clone().into_any_element(),
             Workspace::Settings => self.settings_page(cx).into_any_element(),
         };
         let scroll = &self.workspace_scroll[self.workspace as usize];
         // The viewport scrolls its direct child; give the existing filter row room.
-        let min_width = if self.workspace == Workspace::Deliveries {
+        let min_width = if matches!(
+            self.workspace,
+            Workspace::Deliveries | Workspace::SupplierReceipts
+        ) {
             px(480.)
         } else {
             px(0.)

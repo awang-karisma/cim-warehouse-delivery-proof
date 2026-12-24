@@ -1,0 +1,79 @@
+use std::sync::Arc;
+
+use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, v_flex};
+use gpui_kit::{AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window};
+use warehouse_delivery_proof::notice::Notice;
+use warehouse_delivery_proof::settings::{self, Settings};
+
+use crate::deliveries::table_view::DeliveriesView;
+use crate::shell::Translate;
+use crate::upload_now_view::{MakeEngine, UploadNowView, UploadPassFinished};
+
+pub struct SupplierView {
+    configured: bool,
+    upload_now: Option<Entity<UploadNowView>>,
+    deliveries: Option<Entity<DeliveriesView>>,
+}
+
+impl SupplierView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let configured = Settings::load(&settings::settings_path())
+            .ok()
+            .and_then(|settings| settings.supplier)
+            .is_some();
+        if !configured {
+            return Self {
+                configured,
+                upload_now: None,
+                deliveries: None,
+            };
+        }
+
+        let make_engine: MakeEngine = Arc::new(|| {
+            settings::supplier_upload_engine()?
+                .ok_or_else(|| Notice::new("supplier-not-configured").into())
+        });
+        let upload_now = cx.new(|_| UploadNowView::new_supplier(make_engine.clone()));
+        let deliveries = cx.new(|cx| DeliveriesView::new_supplier(make_engine, window, cx));
+        cx.subscribe(&upload_now, |this, _, event: &UploadPassFinished, cx| {
+            if let Some(deliveries) = &this.deliveries {
+                deliveries.update(cx, |deliveries, cx| {
+                    deliveries.upload_pass_finished(&event.0, cx)
+                });
+            }
+        })
+        .detach();
+        Self {
+            configured,
+            upload_now: Some(upload_now),
+            deliveries: Some(deliveries),
+        }
+    }
+}
+
+impl Render for SupplierView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.configured {
+            return v_flex()
+                .gap_3()
+                .child(
+                    Label::new(cx.t("supplier-not-configured"))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .into_any_element();
+        }
+        let upload = GroupBox::new()
+            .title(Label::new(cx.t("supplier-upload-heading")))
+            .child(self.upload_now.clone().expect("configured supplier view"));
+        let deliveries = GroupBox::new()
+            .title(Label::new(cx.t("supplier-receipts-heading")))
+            .child(self.deliveries.clone().expect("configured supplier view"));
+        v_flex()
+            .gap_4()
+            .child(upload)
+            .child(deliveries)
+            .into_any_element()
+    }
+}

@@ -126,9 +126,11 @@ pub struct SetupView {
     step: usize,
     language: Language,
     proof_folder: Option<PathBuf>,
+    supplier_folder: Option<PathBuf>,
     token: Entity<InputState>,
     server_id: Entity<InputState>,
     forum_id: Entity<InputState>,
+    supplier_forum_id: Entity<InputState>,
     selected_server: Option<DiscordServer>,
     servers: Vec<DiscordServer>,
     categories: Vec<DiscordCategory>,
@@ -179,13 +181,27 @@ impl SetupView {
                     .unwrap_or_default(),
             )
         });
+        let supplier_forum_id = cx.new(|cx| {
+            InputState::new(window, cx).default_value(
+                defaults
+                    .as_ref()
+                    .and_then(|s| s.supplier.as_ref())
+                    .map(|s| s.supplier_proof_forum_id.clone())
+                    .unwrap_or_default(),
+            )
+        });
         Self {
             step: 0,
             language: crate::i18n::system_language(),
             proof_folder: defaults.as_ref().map(|s| s.proof_folder.clone()),
+            supplier_folder: defaults
+                .as_ref()
+                .and_then(|s| s.supplier.as_ref())
+                .map(|s| s.supplier_folder.clone()),
             token,
             server_id,
             forum_id,
+            supplier_forum_id,
             selected_server: None,
             servers: Vec::new(),
             categories: Vec::new(),
@@ -230,6 +246,24 @@ impl SetupView {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 this.update(cx, |view, cx| {
                     view.proof_folder = paths.into_iter().next();
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+    fn choose_supplier_folder(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.t("supplier-folder-picker")),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await {
+                this.update(cx, |view, cx| {
+                    view.supplier_folder = paths.into_iter().next();
                     cx.notify();
                 })
                 .ok();
@@ -539,6 +573,26 @@ impl SetupView {
         let (time_zone, photo_intake) = load_existing_settings()
             .map(|settings| (settings.time_zone, settings.photo_intake))
             .unwrap_or_default();
+        let supplier_forum = self.supplier_forum_id.read(cx).value().to_string();
+        let supplier = match (self.supplier_folder.clone(), supplier_forum.trim()) {
+            (None, "") => None,
+            (Some(supplier_folder), forum) if !forum.is_empty() => {
+                if supplier_folder == folder || forum == forum_id.trim() {
+                    self.set_status("supplier-settings-distinct");
+                    cx.notify();
+                    return;
+                }
+                Some(warehouse_delivery_proof::settings::SupplierSettings {
+                    supplier_folder,
+                    supplier_proof_forum_id: forum.to_owned(),
+                })
+            }
+            _ => {
+                self.set_status("supplier-settings-required");
+                cx.notify();
+                return;
+            }
+        };
         let settings = Settings {
             proof_folder: folder,
             server_id,
@@ -550,6 +604,7 @@ impl SetupView {
             time_zone,
             start_on_boot: self.start_on_boot,
             photo_intake,
+            supplier,
         };
         if let Err(notice) = warehouse_delivery_proof::photo_organizer::validate_folders(&settings)
         {
@@ -604,6 +659,19 @@ impl SetupView {
                         .label(cx.t("setup-choose-folder"))
                         .on_click(cx.listener(|view, _, _, cx| view.choose_folder(cx))),
                 )
+                .child(Label::new(cx.t("supplier-settings-help")))
+                .child(Label::new(
+                    self.supplier_folder
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| cx.t("supplier-folder-unset").to_string()),
+                ))
+                .child(
+                    Button::new("choose-supplier-folder")
+                        .label(cx.t("supplier-folder-choose"))
+                        .on_click(cx.listener(|view, _, _, cx| view.choose_supplier_folder(cx))),
+                )
+                .child(Input::new(&self.supplier_forum_id))
                 .into_any_element(),
             2 => v_flex()
                 .gap_3()

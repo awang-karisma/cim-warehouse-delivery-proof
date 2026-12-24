@@ -21,6 +21,7 @@ mod preferences;
 mod setup;
 mod shell;
 mod start_on_boot;
+mod supplier_view;
 mod upload_now_view;
 
 use std::process::ExitCode;

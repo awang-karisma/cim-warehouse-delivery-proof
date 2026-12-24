@@ -165,6 +165,7 @@ pub struct DiscordProofForum {
     token: String,
     server_id: String,
     proof_forum_id: String,
+    supplier_proof_forum_id: Option<String>,
     /// An exhausted rate-limit bucket: no request before this instant.
     resume_at: Mutex<Option<Instant>>,
 }
@@ -210,6 +211,7 @@ impl DiscordProofForum {
             token: token.trim().to_owned(),
             server_id: server_id.trim().to_owned(),
             proof_forum_id: proof_forum_id.trim().to_owned(),
+            supplier_proof_forum_id: None,
             resume_at: Mutex::new(None),
         }
     }
@@ -224,6 +226,13 @@ impl DiscordProofForum {
     /// Waits for rate limits and backoff with `sleep` instead of sleeping.
     pub fn with_sleep(mut self, sleep: Sleep) -> Self {
         self.sleep = sleep;
+        self
+    }
+
+    /// Configures a second forum on the same Discord server for Supplier
+    /// receipts. Customer requests continue using the original forum.
+    pub fn with_supplier_forum(mut self, forum_id: &str) -> Self {
+        self.supplier_proof_forum_id = Some(forum_id.trim().to_owned());
         self
     }
 
@@ -629,8 +638,8 @@ impl SetupForum for DiscordProofForum {
     }
 }
 
-impl ProofForum for DiscordProofForum {
-    fn list_customer_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
+impl DiscordProofForum {
+    fn list_posts(&self, forum_id: &str) -> Result<Vec<CustomerPost>, ProofForumError> {
         let active = self.send(
             Method::GET,
             &format!("/guilds/{}/threads/active", self.server_id),
@@ -638,16 +647,13 @@ impl ProofForum for DiscordProofForum {
         )?;
         let mut posts = Vec::new();
         for thread in array(&active, "threads")? {
-            if thread["parent_id"].as_str() == Some(&self.proof_forum_id) {
+            if thread["parent_id"].as_str() == Some(forum_id) {
                 posts.push(customer_post(&thread)?);
             }
         }
         let mut before: Option<String> = None;
         loop {
-            let mut path = format!(
-                "/channels/{}/threads/archived/public?limit=100",
-                self.proof_forum_id
-            );
+            let mut path = format!("/channels/{forum_id}/threads/archived/public?limit=100");
             if let Some(before) = &before {
                 path.push_str(&format!(
                     "&before={}",
@@ -674,6 +680,19 @@ impl ProofForum for DiscordProofForum {
         }
         Ok(posts)
     }
+}
+
+impl ProofForum for DiscordProofForum {
+    fn list_customer_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
+        self.list_posts(&self.proof_forum_id)
+    }
+
+    fn list_supplier_posts(&self) -> Result<Vec<CustomerPost>, ProofForumError> {
+        let forum = self.supplier_proof_forum_id.as_deref().ok_or_else(|| {
+            ProofForumError::Unexpected("Supplier Proof Forum is not configured".into())
+        })?;
+        self.list_posts(forum)
+    }
 
     fn create_customer_post(
         &self,
@@ -683,6 +702,25 @@ impl ProofForum for DiscordProofForum {
         let thread = self.send(
             Method::POST,
             &format!("/channels/{}/threads", self.proof_forum_id),
+            Body::Json(json!({
+                "name": title,
+                "message": { "content": first_message, "allowed_mentions": { "parse": [] } },
+            })),
+        )?;
+        customer_post(&thread)
+    }
+
+    fn create_supplier_post(
+        &self,
+        title: &str,
+        first_message: &str,
+    ) -> Result<CustomerPost, ProofForumError> {
+        let forum = self.supplier_proof_forum_id.as_deref().ok_or_else(|| {
+            ProofForumError::Unexpected("Supplier Proof Forum is not configured".into())
+        })?;
+        let thread = self.send(
+            Method::POST,
+            &format!("/channels/{forum}/threads"),
             Body::Json(json!({
                 "name": title,
                 "message": { "content": first_message, "allowed_mentions": { "parse": [] } },

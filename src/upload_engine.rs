@@ -19,7 +19,7 @@ use crate::photo_preparation::{self, PrepareError};
 use crate::proof_folder::{self, DeliveryFolder};
 pub use crate::proof_folder::{UnplacedPhoto, UnplacedReason};
 use crate::proof_forum::{CustomerPost, CustomerPostId, ProofForum, ProofForumError};
-use crate::upload_ledger::{UploadLedger, UploadedPhoto};
+use crate::upload_ledger::{UploadLedger, UploadNamespace, UploadedPhoto};
 
 /// Discord's limit on attachments per message. Splitting by total size too
 /// is ticket 05.
@@ -183,6 +183,7 @@ pub struct UploadEngine {
     forum: Arc<dyn ProofForum>,
     database_path: PathBuf,
     clock: Arc<dyn Clock>,
+    namespace: UploadNamespace,
     /// Only one pass runs at a time.
     pass: Mutex<()>,
 }
@@ -200,11 +201,43 @@ impl UploadEngine {
         database_path: impl Into<PathBuf>,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        Self::new_in(
+            UploadNamespace::Customer,
+            proof_folder,
+            forum,
+            database_path,
+            clock,
+        )
+    }
+
+    pub fn new_supplier(
+        supplier_folder: impl Into<PathBuf>,
+        forum: Arc<dyn ProofForum>,
+        database_path: impl Into<PathBuf>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self::new_in(
+            UploadNamespace::Supplier,
+            supplier_folder,
+            forum,
+            database_path,
+            clock,
+        )
+    }
+
+    fn new_in(
+        namespace: UploadNamespace,
+        proof_folder: impl Into<PathBuf>,
+        forum: Arc<dyn ProofForum>,
+        database_path: impl Into<PathBuf>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             proof_folder: proof_folder.into(),
             forum,
             database_path: database_path.into(),
             clock,
+            namespace,
             pass: Mutex::new(()),
         }
     }
@@ -215,12 +248,26 @@ impl UploadEngine {
         let mut deliveries = Vec::new();
         let folder_scan = self.scan_folders()?;
         let customer_names = folder_scan.customers.clone();
-        let attention = self.identity_attention_for(&ledger, &customer_names)?;
+        let attention = if self.namespace == UploadNamespace::Customer {
+            self.identity_attention_for(&ledger, &customer_names)?
+        } else {
+            IdentityAttentionScan {
+                identity_warnings: Vec::new(),
+                customer_name_warnings: Vec::new(),
+                identity_candidates: Vec::new(),
+                customer_name_warning_error: None,
+            }
+        };
         for folder in folder_scan.deliveries {
             let (mut pending_photos, mut uploaded_photos) = (Vec::new(), Vec::new());
             for photo in hash_photos(&folder)? {
                 if ledger
-                    .is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash)
+                    .is_uploaded_in(
+                        self.namespace,
+                        &folder.customer,
+                        folder.delivery_date,
+                        &photo.content_hash,
+                    )
                     .map_err(|e| self.ledger_error(&e))?
                 {
                     uploaded_photos.push(photo.path);
@@ -228,11 +275,12 @@ impl UploadEngine {
                     pending_photos.push(photo.path);
                 }
             }
-            let customer_post_url = ledger
-                .customer_post(&folder.customer)
-                .map_err(|e| self.ledger_error(&e))?
+            let archive_post = ledger
+                .archive_post(self.namespace, &folder.customer)
+                .map_err(|e| self.ledger_error(&e))?;
+            let customer_post_url = archive_post
                 .filter(|_| !uploaded_photos.is_empty())
-                .map(|post| self.forum.customer_post_url(&post));
+                .map(|post| self.archive_post_url(&post));
             deliveries.push(DeliveryScan {
                 customer: folder.customer,
                 delivery_date: folder.delivery_date,
@@ -335,14 +383,15 @@ impl UploadEngine {
         log::info!("upload pass started");
         let mut ledger = self.open_ledger()?;
         let folder_scan = self.scan_folders()?;
-        let warnings = ledger
-            .reconcile_customers(&self.proof_folder, &folder_scan.customers)
-            .map_err(|e| self.ledger_error(&e))?;
-        if warnings
-            .iter()
-            .any(|warning| !matches!(warning.problem, IdentityProblem::Renamed { kept: true, .. }))
-        {
-            return Err(Notice::new("error-customer-identity").into());
+        if self.namespace == UploadNamespace::Customer {
+            let warnings = ledger
+                .reconcile_customers(&self.proof_folder, &folder_scan.customers)
+                .map_err(|e| self.ledger_error(&e))?;
+            if warnings.iter().any(|warning| {
+                !matches!(warning.problem, IdentityProblem::Renamed { kept: true, .. })
+            }) {
+                return Err(Notice::new("error-customer-identity").into());
+            }
         }
         let mut posts: Option<Vec<CustomerPost>> = None;
         let mut report = UploadPassReport {
@@ -360,7 +409,12 @@ impl UploadEngine {
                 let already_pending = pending.iter().any(|p| p.content_hash == photo.content_hash);
                 if !already_pending
                     && !ledger
-                        .is_uploaded(&folder.customer, folder.delivery_date, &photo.content_hash)
+                        .is_uploaded_in(
+                            self.namespace,
+                            &folder.customer,
+                            folder.delivery_date,
+                            &photo.content_hash,
+                        )
                         .map_err(|e| self.ledger_error(&e))?
                 {
                     pending.push(photo);
@@ -402,7 +456,7 @@ impl UploadEngine {
                     Some(post) => post.clone(),
                     None => {
                         let customer_post =
-                            self.customer_post(&folder.customer, &mut ledger, &mut posts)?;
+                            self.archive_post(&folder.customer, &mut ledger, &mut posts)?;
                         post = Some(customer_post.clone());
                         customer_post
                     }
@@ -421,7 +475,7 @@ impl UploadEngine {
                     })
                     .collect();
                 ledger
-                    .record_uploaded(&uploaded)
+                    .record_uploaded_in(self.namespace, &uploaded)
                     .map_err(|error| self.ledger_error(&error))?;
                 log::info!(
                     "uploaded {} of {:?} {} as message {}",
@@ -440,61 +494,69 @@ impl UploadEngine {
         Ok(report)
     }
 
-    /// The Customer Post for `customer`: remembered in the ledger, else found
-    /// by exact title among active and archived posts, else created.
-    fn customer_post(
+    /// Resolves an archive post by exact title, creating it only when absent.
+    fn archive_post(
         &self,
-        customer: &str,
+        name: &str,
         ledger: &mut UploadLedger,
         posts: &mut Option<Vec<CustomerPost>>,
     ) -> Result<CustomerPostId, EngineError> {
         if let Some(post) = ledger
-            .customer_post(customer)
+            .archive_post(self.namespace, name)
             .map_err(|e| self.ledger_error(&e))?
         {
             return Ok(post);
         }
         if posts.is_none() {
-            *posts = Some(self.forum.list_customer_posts()?);
+            *posts = Some(match self.namespace {
+                UploadNamespace::Customer => self.forum.list_customer_posts()?,
+                UploadNamespace::Supplier => self.forum.list_supplier_posts()?,
+            });
         }
         let listed = posts.get_or_insert_default();
-        // Two posts with one title: keep using the oldest (smallest snowflake).
         let found = listed
             .iter()
-            .filter(|p| p.title == customer)
+            .filter(|p| p.title == name)
             .min_by_key(|p| (p.id.0.len(), p.id.0.clone()))
             .cloned();
         let post = match found {
             Some(post) => post,
             None => {
-                for similar in listed
-                    .iter()
-                    .filter(|post| normalize_customer(&post.title) == normalize_customer(customer))
-                {
-                    if !ledger
-                        .approved_new_customer(customer, &similar.title)
-                        .map_err(|e| self.ledger_error(&e))?
+                if self.namespace == UploadNamespace::Customer {
+                    for similar in listed
+                        .iter()
+                        .filter(|post| normalize_customer(&post.title) == normalize_customer(name))
                     {
-                        return Err(Notice::new("error-customer-identity").into());
+                        if !ledger
+                            .approved_new_customer(name, &similar.title)
+                            .map_err(|e| self.ledger_error(&e))?
+                        {
+                            return Err(Notice::new("error-customer-identity").into());
+                        }
                     }
                 }
-                let created = self.forum.create_customer_post(customer, customer)?;
-                log::info!(
-                    "created Customer Post {:?} ({})",
-                    created.title,
-                    created.id.0
-                );
-                listed.push(created.clone());
-                created
+                match self.namespace {
+                    UploadNamespace::Customer => self.forum.create_customer_post(name, name)?,
+                    UploadNamespace::Supplier => self.forum.create_supplier_post(name, name)?,
+                }
             }
         };
         ledger
-            .record_customer_post(customer, &post.id)
+            .record_archive_post(self.namespace, name, &post.id)
             .map_err(|e| self.ledger_error(&e))?;
-        ledger
-            .remember_link(&self.proof_folder, customer, &post.id)
-            .map_err(|e| self.ledger_error(&e))?;
+        if self.namespace == UploadNamespace::Customer {
+            ledger
+                .remember_link(&self.proof_folder, name, &post.id)
+                .map_err(|e| self.ledger_error(&e))?;
+        }
         Ok(post.id)
+    }
+
+    fn archive_post_url(&self, post: &CustomerPostId) -> String {
+        match self.namespace {
+            UploadNamespace::Customer => self.forum.customer_post_url(post),
+            UploadNamespace::Supplier => self.forum.supplier_post_url(post),
+        }
     }
 
     /// Explicitly links a similar existing Post or approves a new Customer.
