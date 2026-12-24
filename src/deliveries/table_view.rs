@@ -22,6 +22,7 @@ use warehouse_delivery_proof::upload_engine::{
 };
 
 use super::detail_view::{DeliveryDetailView, DetailEvent};
+use super::free_space_view::{FreeSpaceFinished, FreeSpaceView};
 use super::{DeliveryRow, DeliveryStatus, Query, SortColumn, SortOrder, rows, visible};
 use crate::i18n::{self, Language, Message};
 use crate::shell::Translate;
@@ -637,12 +638,19 @@ impl DeliveriesView {
         let Some(row) = self.table.read(cx).delegate().row(row_ix).cloned() else {
             return;
         };
+        let free_space = cx.new(|_| FreeSpaceView::new(row.key.clone(), self.make_engine.clone()));
+        self._subscriptions.push(
+            cx.subscribe(&free_space, |this, _, _: &FreeSpaceFinished, cx| {
+                this.scan(cx)
+            }),
+        );
         let detail = cx.new(|_| {
             if self.supplier {
                 DeliveryDetailView::new_supplier(row)
             } else {
                 DeliveryDetailView::new(row)
             }
+            .with_free_space(free_space)
         });
         let subscription = cx.subscribe_in(
             &detail,

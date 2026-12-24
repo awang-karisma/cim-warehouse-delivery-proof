@@ -134,6 +134,15 @@ impl FakeProofForum {
         self.state().limits = limits;
     }
 
+    /// Removes every attachment of a message, as editing it in Discord could.
+    pub fn remove_attachments(&self, post: &CustomerPostId, message: &MessageId) {
+        if let Ok(post) = self.state().post_mut(post)
+            && let Some(message) = post.messages.iter_mut().find(|m| &m.id == message)
+        {
+            message.attachments.clear();
+        }
+    }
+
     /// Makes the next `post_message` call fail with `error`, posting nothing.
     pub fn fail_next_post_message(&self, error: ProofForumError) {
         self.state().fail_next_post_message = Some(error);

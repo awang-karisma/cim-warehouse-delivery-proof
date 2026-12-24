@@ -23,6 +23,9 @@ use crate::proof_forum::{
 };
 use crate::upload_ledger::{UploadLedger, UploadNamespace, UploadedPhoto};
 
+mod free_space;
+pub use free_space::{FreeSpacePreview, FreeSpaceReport, KeptPhoto, KeptReason, VerifyReport};
+
 /// Names one Delivery: all deliveries to one Customer on one Delivery Date.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DeliveryKey {

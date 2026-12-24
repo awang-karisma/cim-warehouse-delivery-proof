@@ -113,8 +113,9 @@ pub mod keys {
     pub const ERROR_SETTINGS_INVALID: &str = "upload-error-settings-invalid";
     /// `variable`: the bot token environment variable is not set.
     pub const ERROR_TOKEN_MISSING: &str = "upload-error-token-missing";
+    pub const ERROR_DELIVERY_GONE: &str = "free-space-error-delivery-gone";
 
-    pub const ALL: [&str; 17] = [
+    pub const ALL: [&str; 18] = [
         UPLOAD_NOW_BUTTON,
         UPLOAD_NOW_RUNNING,
         UPLOAD_RESULT_NOTHING_PENDING,
@@ -132,6 +133,7 @@ pub mod keys {
         ERROR_SETTINGS_MISSING,
         ERROR_SETTINGS_INVALID,
         ERROR_TOKEN_MISSING,
+        ERROR_DELIVERY_GONE,
     ];
 }
 

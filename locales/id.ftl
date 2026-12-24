@@ -47,6 +47,7 @@ upload-error-ledger = Catatan unggahan { $path } tidak dapat dibaca atau disimpa
 upload-error-settings-missing = File pengaturan { $path } tidak ditemukan.
 upload-error-settings-invalid = File pengaturan { $path } tidak valid: { $detail }
 upload-error-token-missing = Token bot belum diatur (variabel lingkungan { $variable }).
+free-space-error-delivery-gone = Pengiriman { $customer } tanggal { $date } sudah tidak ada di folder.
 
 ## Tabel pengiriman
 deliveries-heading = Pengiriman
@@ -93,6 +94,31 @@ delivery-detail-status = Status
 delivery-detail-error = Kesalahan unggah terakhir
 delivery-detail-open-in-discord = Buka post pelanggan di Discord
 delivery-detail-gone = Pengiriman ini sudah tidak ada di folder bukti.
+
+## Verifikasi dan kosongkan ruang (bagian dari detail pengiriman)
+free-space-heading = Salinan di Discord dan ruang disk
+free-space-verify-button = Periksa salinan di Discord
+free-space-verify-running = Memeriksa salinan di Discord…
+free-space-verify-result = { $verified } foto aman di Discord. { $missing ->
+    [0] Tidak ada yang hilang.
+   *[other] { $missing } foto hilang dan akan diunggah ulang.
+}
+free-space-button = Kosongkan ruang…
+free-space-nothing = Belum ada foto di sini yang diunggah, jadi tidak ada yang bisa dikosongkan.
+free-space-confirm = Hapus { $photos } foto ({ $size }) dari komputer ini? Setiap foto diperiksa dulu di Discord; foto yang salinannya hilang di Discord tidak dihapus. Tidak ada yang dihapus di Discord.
+free-space-confirm-button = Hapus { $photos } foto
+free-space-cancel = Batal
+free-space-running = Memeriksa Discord, lalu menghapus…
+free-space-result = { $photos } foto dihapus, { $size } dikosongkan.
+free-space-folder-removed = Folder sudah kosong dan telah dihapus.
+free-space-folder-kept = Folder masih berisi file lain, jadi tidak dihapus.
+free-space-kept-pending = { $file } tidak dihapus: belum diunggah.
+free-space-kept-missing = { $file } tidak dihapus: salinannya di Discord hilang, jadi akan diunggah ulang.
+free-space-kept-unverifiable = { $file } tidak dihapus: aplikasi tidak tahu post Discord mana yang harus diperiksa.
+free-space-kept-changed = { $file } tidak dihapus: file berubah setelah diperiksa.
+free-space-kept-not-deleted = { $file } tidak dihapus: file tidak bisa dihapus (mungkin sedang dibuka di program lain).
+free-space-size-kb = { $amount } KB
+free-space-size-mb = { $amount } MB
 
 ## Tanggal, mis. "17 Desember 2026"
 date-long = { $day } { $month } { $year }

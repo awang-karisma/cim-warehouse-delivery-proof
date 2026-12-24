@@ -62,6 +62,7 @@ upload-error-ledger = The upload record { $path } can't be read or saved: { $det
 upload-error-settings-missing = The settings file { $path } is missing.
 upload-error-settings-invalid = The settings file { $path } is invalid: { $detail }
 upload-error-token-missing = The bot token isn't set (environment variable { $variable }).
+free-space-error-delivery-gone = The delivery { $customer } on { $date } is no longer in the folder.
 
 ## Deliveries table
 deliveries-heading = Deliveries
@@ -111,6 +112,44 @@ delivery-detail-status = Status
 delivery-detail-error = Last upload error
 delivery-detail-open-in-discord = Open the customer post in Discord
 delivery-detail-gone = This delivery is no longer in the proof folder.
+
+## Verify and free space (a section of the delivery detail)
+free-space-heading = Discord copies and disk space
+free-space-verify-button = Check Discord copies
+free-space-verify-running = Checking the Discord copies…
+free-space-verify-result = { $verified ->
+    [one] 1 photo is
+   *[other] { $verified } photos are
+} safely in Discord. { $missing ->
+    [0] Nothing is missing.
+    [one] 1 photo was missing and will be uploaded again.
+   *[other] { $missing } photos were missing and will be uploaded again.
+}
+free-space-button = Free space…
+free-space-nothing = No photo here is uploaded yet, so there is nothing to free.
+free-space-confirm = Delete { $photos ->
+    [one] 1 photo
+   *[other] { $photos } photos
+} ({ $size }) from this computer? Each photo is checked in Discord first; any photo whose Discord copy is missing is kept. Nothing is deleted in Discord.
+free-space-confirm-button = Delete { $photos ->
+    [one] 1 photo
+   *[other] { $photos } photos
+}
+free-space-cancel = Cancel
+free-space-running = Checking Discord, then deleting…
+free-space-result = Deleted { $photos ->
+    [one] 1 photo
+   *[other] { $photos } photos
+} and freed { $size }.
+free-space-folder-removed = The folder was empty and has been removed.
+free-space-folder-kept = The folder still holds other files, so it was kept.
+free-space-kept-pending = Kept { $file }: not uploaded yet.
+free-space-kept-missing = Kept { $file }: its Discord copy is missing, so it will be uploaded again.
+free-space-kept-unverifiable = Kept { $file }: the app doesn't know which Discord post to check.
+free-space-kept-changed = Kept { $file }: the file changed after it was checked.
+free-space-kept-not-deleted = Kept { $file }: it could not be deleted (it may be open in another program).
+free-space-size-kb = { $amount } KB
+free-space-size-mb = { $amount } MB
 
 ## Dates, e.g. "17 December 2026"
 date-long = { $day } { $month } { $year }

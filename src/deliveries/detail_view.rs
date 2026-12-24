@@ -12,6 +12,7 @@ use gpui_kit::*;
 use warehouse_delivery_proof::upload_engine::DeliveryKey;
 
 use super::DeliveryRow;
+use super::free_space_view::FreeSpaceView;
 use super::table_view::{format_date, open_customer_post, status_tag_kind};
 use crate::i18n::Message;
 use crate::shell::Translate;
@@ -26,6 +27,8 @@ pub struct DeliveryDetailView {
     /// The Delivery as of the latest scan; `None` once it left the Proof Folder.
     row: Option<DeliveryRow>,
     supplier: bool,
+    /// The verify and free space section, when the view has an engine for it.
+    free_space: Option<Entity<FreeSpaceView>>,
 }
 
 impl EventEmitter<DetailEvent> for DeliveryDetailView {}
@@ -44,12 +47,23 @@ impl DeliveryDetailView {
             key: row.key.clone(),
             row: Some(row),
             supplier,
+            free_space: None,
         }
+    }
+
+    /// Adds the verify and free space section.
+    pub fn with_free_space(mut self, free_space: Entity<FreeSpaceView>) -> Self {
+        self.free_space = Some(free_space);
+        self
     }
 
     /// Takes this Delivery's row from a new scan.
     pub fn refresh(&mut self, rows: &[DeliveryRow], cx: &mut Context<Self>) {
         self.row = rows.iter().find(|row| row.key == self.key).cloned();
+        if let Some(free_space) = &self.free_space {
+            let gone = self.row.is_none();
+            free_space.update(cx, |view, cx| view.set_gone(gone, cx));
+        }
         cx.notify();
     }
 
@@ -114,10 +128,15 @@ impl Render for DeliveryDetailView {
             .child(div().text_lg().child(title));
 
         let Some(row) = self.row.clone() else {
-            return v_flex().gap_3().child(header).child(
-                Label::new(cx.t(key("delivery-detail-gone", "supplier-detail-gone")))
-                    .text_color(cx.theme().muted_foreground),
-            );
+            return v_flex()
+                .gap_3()
+                .child(header)
+                .child(
+                    Label::new(cx.t(key("delivery-detail-gone", "supplier-detail-gone")))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                // Keeps the result of freeing space in view after the folder went.
+                .children(self.free_space.clone());
         };
         let error = row.error.as_ref().map(|notice| {
             v_flex()
@@ -148,5 +167,6 @@ impl Render for DeliveryDetailView {
             .child(self.summary(&row, cx))
             .children(error)
             .child(div().child(link))
+            .children(self.free_space.clone())
     }
 }

@@ -25,6 +25,16 @@ pub struct UploadedPhoto {
     pub local_path: PathBuf,
 }
 
+/// One ledger entry of an uploaded photo, as verify and free space check it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UploadRecord {
+    pub entry: i64,
+    /// `None` when no post is known for the entry, so it can't be checked.
+    pub post: Option<CustomerPostId>,
+    pub message_id: MessageId,
+    pub attachment_id: AttachmentId,
+}
+
 /// Independent upload archives share one SQLite file but never share history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UploadNamespace {
@@ -353,6 +363,60 @@ impl UploadLedger {
                 )
                 .map_err(io_error),
         }
+    }
+
+    /// Where Discord confirmed the photo with this content hash in this
+    /// Delivery: the same entries [`Self::is_uploaded_in`] finds, each with
+    /// its Customer (or Supplier) Post. An entry from before posts were
+    /// recorded per photo falls back to the name's current post.
+    pub(crate) fn upload_records_in(
+        &self,
+        namespace: UploadNamespace,
+        name: &str,
+        delivery_date: Date,
+        content_hash: &str,
+    ) -> io::Result<Vec<UploadRecord>> {
+        let sql = match namespace {
+            UploadNamespace::Customer => {
+                "SELECT id, COALESCE(post_id, (SELECT post_id FROM customer_posts WHERE customer = ?1)), message_id, attachment_id
+                 FROM uploaded_photos
+                 WHERE namespace = 'customer' AND delivery_date = ?2 AND content_hash = ?3 AND (
+                   post_id = (SELECT post_id FROM customer_posts WHERE customer = ?1)
+                   OR (post_id IS NULL AND customer = ?1))
+                 ORDER BY id"
+            }
+            UploadNamespace::Supplier => {
+                "SELECT id, COALESCE(post_id, (SELECT post_id FROM supplier_posts WHERE supplier = ?1)), message_id, attachment_id
+                 FROM uploaded_photos
+                 WHERE namespace = 'supplier' AND customer = ?1 AND delivery_date = ?2 AND content_hash = ?3
+                 ORDER BY id"
+            }
+        };
+        let mut statement = self.connection.prepare(sql).map_err(io_error)?;
+        statement
+            .query_map((name, delivery_date.to_string(), content_hash), |row| {
+                Ok(UploadRecord {
+                    entry: row.get(0)?,
+                    post: row.get::<_, Option<String>>(1)?.map(CustomerPostId),
+                    message_id: MessageId(row.get(2)?),
+                    attachment_id: AttachmentId(row.get(3)?),
+                })
+            })
+            .map_err(io_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io_error)
+    }
+
+    /// Forgets upload entries whose Discord copy is gone, all or none, so
+    /// their photos are Pending again and the next pass uploads them.
+    pub(crate) fn forget_uploads(&mut self, entries: &[i64]) -> io::Result<()> {
+        let transaction = self.connection.transaction().map_err(io_error)?;
+        for entry in entries {
+            transaction
+                .execute("DELETE FROM uploaded_photos WHERE id = ?1", [entry])
+                .map_err(io_error)?;
+        }
+        transaction.commit().map_err(io_error)
     }
 
     /// Records photos Discord has confirmed, all or none, in the Customer namespace.
