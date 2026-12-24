@@ -63,6 +63,14 @@ impl SupplierView {
             deliveries.update(cx, |deliveries, cx| deliveries.focus_page(window, cx));
         }
     }
+
+    /// Scans the Supplier Folder again, e.g. after an Attention Item of this
+    /// archive was resolved.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        if let Some(deliveries) = &self.deliveries {
+            deliveries.update(cx, |deliveries, cx| deliveries.scan(cx));
+        }
+    }
 }
 
 impl EventEmitter<OpenSettingsPage> for SupplierView {}

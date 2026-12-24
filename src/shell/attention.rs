@@ -1,12 +1,16 @@
 //! Attention state and notification-channel policy, independent of the window.
+use crate::attention_items::{ArchiveAttention, HeldItem};
+use warehouse_delivery_proof::proof_forum::CustomerPost;
 use warehouse_delivery_proof::upload_engine::{
-    CustomerNameWarning, IdentityAttentionScan, IdentityProblem, IdentityWarning,
+    CustomerNameWarning, FolderAttention, IdentityAttentionScan, IdentityProblem, IdentityWarning,
 };
 
 #[derive(Default)]
 pub(super) struct IdentityState {
     identity: Vec<IdentityWarning>,
     similar: Vec<CustomerNameWarning>,
+    /// The posts a folder can be linked to, from the last lookup that worked.
+    candidates: Vec<CustomerPost>,
     error: bool,
 }
 
@@ -30,6 +34,7 @@ impl IdentityState {
         self.error = scan.customer_name_warning_error.is_some();
         if !self.error {
             self.similar = scan.customer_name_warnings;
+            self.candidates = scan.identity_candidates;
         }
         new
     }
@@ -50,45 +55,17 @@ impl IdentityState {
             .count()
     }
 
-    pub fn similar_names(&self) -> usize {
-        self.similar.len()
-    }
-
-    /// The last check could not finish (e.g. Discord unreachable).
-    pub fn check_failed(&self) -> bool {
-        self.error
-    }
-}
-
-/// How many Attention Items of each kind are waiting, for the sidebar's
-/// Perlu Perhatian count. Unplaced Photos are not counted yet: they are only
-/// known from a full folder scan.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct AttentionSummary {
-    /// Per archive, indexed by [`super::UploadKind::index`].
-    pub identity_problems: [usize; 2],
-    pub similar_names: [usize; 2],
-    /// A check that failed counts as one item, so the count never hides a
-    /// problem the tray already reports.
-    pub check_failed: [bool; 2],
-    pub held_photos: usize,
-}
-
-impl AttentionSummary {
-    pub fn new(identity: &[IdentityState; 2], held_photos: usize) -> Self {
-        Self {
-            identity_problems: identity.each_ref().map(IdentityState::identity_problems),
-            similar_names: identity.each_ref().map(IdentityState::similar_names),
-            check_failed: identity.each_ref().map(IdentityState::check_failed),
-            held_photos,
+    /// What this archive reports for the Perlu Perhatian page, with its
+    /// folders and Unplaced Photos from the last folder scan.
+    pub fn archive(&self, folders: &FolderAttention) -> ArchiveAttention {
+        ArchiveAttention {
+            identity: self.identity.clone(),
+            similar: self.similar.clone(),
+            candidates: self.candidates.clone(),
+            folders: folders.folders.clone(),
+            unplaced: folders.unplaced_photos.clone(),
+            check_failed: self.error,
         }
-    }
-
-    pub fn total(&self) -> usize {
-        self.identity_problems.iter().sum::<usize>()
-            + self.similar_names.iter().sum::<usize>()
-            + self.check_failed.iter().filter(|failed| **failed).count()
-            + self.held_photos
     }
 }
 
@@ -115,21 +92,36 @@ pub(super) fn organizer_attention(
 
 /// Held photos waiting for staff: those the organizer already moved aside and
 /// those held in the open draft.
-pub(super) fn held_photo_count(
+pub(super) fn held_items(
     settings: Option<&warehouse_delivery_proof::settings::Settings>,
     ledger: &warehouse_delivery_proof::upload_ledger::UploadLedger,
-) -> Result<usize, String> {
+) -> Result<Vec<HeldItem>, String> {
     use warehouse_delivery_proof::photo_organizer::{OrganizationSession, held_photos};
-    let held = held_photos(ledger)
+    let mut items: Vec<HeldItem> = held_photos(ledger)
         .map_err(|error| error.to_string())?
-        .len();
+        .into_iter()
+        .map(|held| HeldItem {
+            path: if held.moved { held.path } else { held.source },
+            reason: held.reason,
+            moved: held.moved,
+            draft: false,
+        })
+        .collect();
     let draft = match settings {
         Some(settings) if settings.photo_intake.intake_folder.is_some() => {
             OrganizationSession::load_draft(settings, ledger)?
         }
         _ => None,
     };
-    Ok(held + draft.map_or(0, |draft| draft.held.len()))
+    if let Some(draft) = draft {
+        items.extend(draft.held.into_iter().map(|held| HeldItem {
+            path: held.photo.path,
+            reason: held.reason,
+            moved: false,
+            draft: true,
+        }));
+    }
+    Ok(items)
 }
 
 /// Skip scans for an unconfigured installation, but retain real setup and scan
@@ -316,7 +308,10 @@ mod tests {
     }
     #[test]
     fn attention_count_adds_both_archives_and_held_photos_but_not_settled_renames() {
+        use crate::attention_items::collect;
+        use warehouse_delivery_proof::photo_organizer::HoldReason;
         use warehouse_delivery_proof::proof_forum::ProofForumError;
+        use warehouse_delivery_proof::upload_engine::{UnplacedPhoto, UnplacedReason};
         let warning = |customer: &str, problem| IdentityWarning {
             customer: customer.into(),
             problem,
@@ -342,23 +337,55 @@ mod tests {
         let mut states = [IdentityState::default(), IdentityState::default()];
         states[0].apply(Ok(customer));
         states[1].apply(Ok(supplier));
+        let folders = FolderAttention {
+            folders: vec!["A".into()],
+            unplaced_photos: vec![UnplacedPhoto {
+                path: "/proof/loose.jpg".into(),
+                reason: UnplacedReason::Root,
+            }],
+        };
+        let held: Vec<_> = (0..3)
+            .map(|index| HeldItem {
+                path: format!("/holding/{index}.jpg").into(),
+                reason: HoldReason::ManualHold,
+                moved: true,
+                draft: false,
+            })
+            .collect();
 
-        let summary = AttentionSummary::new(&states, 3);
+        let archives = [
+            states[0].archive(&folders),
+            states[1].archive(&Default::default()),
+        ];
+        assert_eq!(archives[0].folders, ["A"]);
+        assert_eq!(archives.each_ref().map(|a| a.check_failed), [false, true]);
+        let collected = collect(&archives, &held);
+        // A, the similar name, C, the failed Supplier check, 3 held, 1 unplaced.
+        assert_eq!(collected.total(), 8);
         assert_eq!(
-            summary,
-            AttentionSummary {
-                identity_problems: [1, 1],
-                similar_names: [1, 0],
-                check_failed: [false, true],
-                held_photos: 3,
-            }
-        );
-        assert_eq!(summary.total(), 7);
-        assert_eq!(
-            AttentionSummary::new(&Default::default(), 0).total(),
+            collect(&Default::default(), &[]).total(),
             0,
             "nothing waiting shows no count"
         );
+    }
+
+    #[test]
+    fn candidates_survive_a_failed_lookup() {
+        use warehouse_delivery_proof::proof_forum::{CustomerPostId, ProofForumError};
+        let post = CustomerPost {
+            id: CustomerPostId("1".into()),
+            title: "Customer".into(),
+            archived: false,
+        };
+        let mut state = IdentityState::default();
+        let mut first = scan(vec![]);
+        first.identity_candidates.push(post.clone());
+        state.apply(Ok(first));
+        let mut offline = scan(vec![]);
+        offline.customer_name_warning_error =
+            Some(ProofForumError::Unavailable("offline".into()).into());
+        state.apply(Ok(offline));
+        assert_eq!(state.archive(&Default::default()).candidates, [post]);
     }
 
     #[test]

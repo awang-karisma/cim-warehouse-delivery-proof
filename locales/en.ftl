@@ -23,23 +23,25 @@ page-photo-intake = Photo Intake
 page-deliveries = Deliveries
 page-supplier-receipts = Supplier Receipts
 page-settings = Settings
-# Interim Needs attention page: counts by kind, with a button to the page where each is resolved.
+# Needs attention page: everything staff must resolve, grouped by kind.
+attention-none-title = All clear
 attention-none = Nothing needs attention.
-attention-intro = These need resolving. For now, resolve them on the page shown.
-attention-identity = { $archive }: { $count ->
-    [one] one folder needs its identity checked
-   *[other] { $count } folders need their identity checked
-    }
-attention-similar = { $archive }: { $count ->
-    [one] one name is similar to an existing post
-   *[other] { $count } names are similar to existing posts
-    }
+attention-intro = Resolve these so photos can be organized and archived.
 attention-check-failed = { $archive }: the identity check failed; it will be retried
-attention-held = { $count ->
-    [one] One photo is held for review
-   *[other] { $count } photos are held for review
-    }
-attention-open = Open { $page }
+attention-group-identity = Folder identity problems
+attention-group-similar = Similar names
+attention-group-held = Held photos
+attention-group-unplaced = Unplaced photos
+attention-card-folder = Folder: { $folder }
+attention-choose = Choose an action…
+attention-search = Search…
+attention-confirm = Apply
+attention-rename-kept = The Discord name was kept. Update the Discord post when you're ready.
+attention-duplicate-hint = Remove the copied .metadata marker from the folder that isn't this Customer's, then rescan.
+attention-supplier-duplicate-hint = Remove the copied .metadata marker from the folder that isn't this Supplier's, then rescan.
+attention-open-held-review = Open the held photos review
+attention-open-session = Open the Photo Intake session
+attention-reveal = Open folder
 language-heading = Language
 
 ## About
@@ -128,9 +130,6 @@ deliveries-shown = Showing { $shown } of { $total ->
 }.
 
 ## Unplaced photos and customer name warnings
-unplaced-heading = Unplaced photos
-attention-heading = Needs attention
-unplaced-empty = No unplaced photos found.
 unplaced-reason-root = This photo is directly in the proof folder; move it into a customer and delivery date folder.
 unplaced-reason-customer-folder = This photo is directly in a customer folder; move it into a delivery date folder.
 unplaced-reason-invalid-date-format = The delivery folder name must use YYYY-MM-DD.
@@ -326,7 +325,7 @@ identity-update-discord = Update Discord Customer Post
 identity-keep-discord = Keep Discord name
 tray-identity-attention = Bukti Kirim: Customer identity needs attention
 intake-attention-ok = OK
-identity-attention-notice = Customer identity needs attention. Open Deliveries to review the notices.
+identity-attention-notice = Customer identity needs attention. Open Needs attention to resolve it.
 error-supplier-identity = Resolve Supplier identity warnings before uploading.
 supplier-identity-missing-marker = { $customer }: the Supplier identity marker is missing.
 supplier-identity-altered-marker = { $customer }: the Supplier identity marker was altered.
@@ -338,7 +337,7 @@ supplier-identity-unresolved = { $customer }: select a Supplier Post if this is 
 supplier-identity-renamed = Supplier folder changed from { $old } to { $customer }; Discord may still use the old name.
 supplier-identity-update-discord = Update Discord Supplier Post
 tray-supplier-identity-attention = Supplier identity needs attention
-supplier-identity-attention-notice = Supplier identity needs attention. Open Supplier Receipts to review the notices.
+supplier-identity-attention-notice = Supplier identity needs attention. Open Needs attention to resolve it.
 
 intake-session-error = Could not start the organization session: { $detail }
 intake-customer-input = New Customer name
@@ -451,8 +450,6 @@ supplier-status-uploaded = All uploaded
 supplier-status-pending = Pending
 supplier-status-error = Error
 supplier-status-empty = No photos
-supplier-unplaced-heading = Unplaced supplier photos
-supplier-unplaced-empty = No unplaced supplier photos found.
 supplier-unplaced-reason-root = This photo is directly in the Supplier Folder; move it into a supplier and arrival date folder.
 supplier-unplaced-reason-supplier-folder = This photo is directly in a Supplier folder; move it into an arrival date folder.
 supplier-unplaced-reason-invalid-date-format = The arrival folder name must use YYYY-MM-DD.

@@ -194,6 +194,17 @@ pub struct IdentityAttentionScan {
     pub customer_name_warning_error: Option<EngineError>,
 }
 
+/// An archive's folders and its Unplaced Photos, read without hashing photos
+/// or asking Discord: what the Perlu Perhatian page needs beside
+/// [`IdentityAttentionScan`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderAttention {
+    /// The Customer (or Supplier) folder names, for relinking a missing
+    /// folder's upload history.
+    pub folders: Vec<String>,
+    pub unplaced_photos: Vec<UnplacedPhoto>,
+}
+
 /// One Delivery: its Pending Photos and the photos already uploaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeliveryScan {
@@ -328,6 +339,16 @@ impl UploadEngine {
             identity_warnings,
             identity_candidates,
             customer_name_warning_error,
+        })
+    }
+
+    /// The folder names and Unplaced Photos, without hashing photos or
+    /// touching Discord.
+    pub fn scan_folder_attention(&self) -> Result<FolderAttention, EngineError> {
+        let scan = self.scan_folders()?;
+        Ok(FolderAttention {
+            folders: scan.customers,
+            unplaced_photos: scan.unplaced_photos,
         })
     }
 

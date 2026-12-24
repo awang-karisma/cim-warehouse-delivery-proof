@@ -23,14 +23,25 @@ page-photo-intake = Foto Masuk
 page-deliveries = Pengiriman
 page-supplier-receipts = Penerimaan Barang
 page-settings = Pengaturan
-# Halaman Perlu Perhatian sementara: jumlah per jenis, dengan tombol ke halaman tempat menyelesaikannya.
+# Halaman Perlu Perhatian: setiap hal yang perlu diselesaikan staf, dikelompokkan menurut jenisnya.
+attention-none-title = Semua beres
 attention-none = Tidak ada yang perlu diperhatikan.
-attention-intro = Hal berikut perlu diselesaikan. Untuk sementara, selesaikan di halaman yang ditunjuk.
-attention-identity = { $archive }: { $count } folder perlu diperiksa identitasnya
-attention-similar = { $archive }: { $count } nama mirip dengan postingan yang sudah ada
+attention-intro = Selesaikan hal berikut agar foto dapat diatur dan diarsipkan.
 attention-check-failed = { $archive }: pemeriksaan identitas gagal; akan dicoba lagi nanti
-attention-held = { $count } foto ditahan dan perlu ditinjau
-attention-open = Buka { $page }
+attention-group-identity = Masalah identitas folder
+attention-group-similar = Nama mirip
+attention-group-held = Foto ditahan
+attention-group-unplaced = Foto yang belum ditempatkan
+attention-card-folder = Lokasi: { $folder }
+attention-choose = Pilih tindakan…
+attention-search = Cari…
+attention-confirm = Terapkan
+attention-rename-kept = Nama Discord dipertahankan. Perbarui Post Discord bila sudah siap.
+attention-duplicate-hint = Hapus penanda .metadata yang tersalin dari folder yang bukan milik pelanggan ini, lalu pindai ulang.
+attention-supplier-duplicate-hint = Hapus penanda .metadata yang tersalin dari folder yang bukan milik pemasok ini, lalu pindai ulang.
+attention-open-held-review = Buka tinjauan foto ditahan
+attention-open-session = Buka sesi Foto Masuk
+attention-reveal = Buka folder
 language-heading = Bahasa
 
 ## About
@@ -98,9 +109,6 @@ deliveries-none-match = Tidak ada pengiriman yang cocok dengan saringan.
 deliveries-shown = Menampilkan { $shown } dari { $total } pengiriman.
 
 ## Foto yang belum ditempatkan dan peringatan nama pelanggan
-unplaced-heading = Foto yang belum ditempatkan
-attention-heading = Perlu Perhatian
-unplaced-empty = Tidak ada foto yang belum ditempatkan.
 unplaced-reason-root = Foto ini berada langsung di folder bukti; pindahkan ke folder pelanggan dan tanggal pengiriman.
 unplaced-reason-customer-folder = Foto ini berada langsung di folder pelanggan; pindahkan ke folder tanggal pengiriman.
 unplaced-reason-invalid-date-format = Nama folder pengiriman harus menggunakan format YYYY-MM-DD.
@@ -280,7 +288,7 @@ identity-update-discord = Perbarui Post Pelanggan Discord
 identity-keep-discord = Pertahankan nama Discord
 tray-identity-attention = Bukti Kirim: identitas Pelanggan memerlukan perhatian
 intake-attention-ok = OK
-identity-attention-notice = Identitas Pelanggan memerlukan perhatian. Buka Pengiriman untuk meninjau pemberitahuan.
+identity-attention-notice = Identitas Pelanggan memerlukan perhatian. Buka Perlu Perhatian untuk menyelesaikannya.
 error-supplier-identity = Selesaikan peringatan identitas Pemasok sebelum mengunggah.
 supplier-identity-missing-marker = { $customer }: penanda identitas Pemasok hilang.
 supplier-identity-altered-marker = { $customer }: penanda identitas Pemasok telah diubah.
@@ -292,7 +300,7 @@ supplier-identity-unresolved = { $customer }: pilih Post Pemasok jika nama folde
 supplier-identity-renamed = Folder Pemasok berubah dari { $old } menjadi { $customer }; Discord mungkin masih menggunakan nama lama.
 supplier-identity-update-discord = Perbarui Post Pemasok Discord
 tray-supplier-identity-attention = Identitas Pemasok memerlukan perhatian
-supplier-identity-attention-notice = Identitas Pemasok memerlukan perhatian. Buka Penerimaan Barang untuk meninjau pemberitahuan.
+supplier-identity-attention-notice = Identitas Pemasok memerlukan perhatian. Buka Perlu Perhatian untuk menyelesaikannya.
 
 intake-session-error = Tidak dapat memulai sesi pengelompokan: { $detail }
 intake-customer-input = Nama Pelanggan baru
@@ -405,8 +413,6 @@ supplier-status-uploaded = Semua terunggah
 supplier-status-pending = Menunggu unggah
 supplier-status-error = Gagal
 supplier-status-empty = Tidak ada foto
-supplier-unplaced-heading = Foto pemasok yang belum ditempatkan
-supplier-unplaced-empty = Tidak ada foto pemasok yang belum ditempatkan.
 supplier-unplaced-reason-root = Foto ini berada langsung di Folder Pemasok; pindahkan ke folder pemasok dan tanggal tiba.
 supplier-unplaced-reason-supplier-folder = Foto ini berada langsung di folder pemasok; pindahkan ke folder tanggal tiba.
 supplier-unplaced-reason-invalid-date-format = Nama folder tanggal tiba harus menggunakan format YYYY-MM-DD.

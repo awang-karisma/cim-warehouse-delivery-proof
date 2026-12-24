@@ -8,6 +8,7 @@ use super::page::{
 };
 use super::status_bar::{self, Banner, Segment, UploadAll, UploadCustomer, UploadSupplier};
 use super::{I18n, Shell, Translate, UploadKind, uploader};
+use crate::attention_view::{AttentionEvent, AttentionView};
 use crate::build_info::{BUILD_DATE, COMMIT, DISPLAY_NAME, VERSION};
 use crate::deliveries::table_view::{DeliveriesView, OpenSettingsPage, format_date};
 use crate::i18n::{Language, Message};
@@ -53,6 +54,7 @@ pub(crate) struct MainWindow {
     focus: FocusHandle,
     /// The page just changed: put the focus where its keys work.
     focus_page: bool,
+    attention: Entity<AttentionView>,
     deliveries: Entity<DeliveriesView>,
     supplier: Entity<SupplierView>,
     photo_organizer: Entity<PhotoOrganizerView>,
@@ -85,6 +87,27 @@ impl MainWindow {
             this.show(Page::Settings, cx)
         })
         .detach();
+        let attention = cx.new(|_| AttentionView::new());
+        cx.subscribe(
+            &attention,
+            |this, _, event: &AttentionEvent, cx| match event {
+                // Rescanning the archive refreshes its table and, through the
+                // shell, the page's items.
+                AttentionEvent::Resolved(super::UploadKind::Customer) => this
+                    .deliveries
+                    .update(cx, |deliveries, cx| deliveries.scan(cx)),
+                AttentionEvent::Resolved(super::UploadKind::Supplier) => {
+                    this.supplier.update(cx, |supplier, cx| supplier.rescan(cx))
+                }
+                AttentionEvent::OpenHeldReview(photo) => {
+                    let photo = photo.clone();
+                    this.photo_organizer
+                        .update(cx, |organizer, cx| organizer.open_held_review(photo, cx));
+                    this.show(Page::PhotoIntake, cx);
+                }
+            },
+        )
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -92,6 +115,7 @@ impl MainWindow {
             page_scroll: Page::ALL.map(|_| ScrollHandle::new()),
             focus,
             focus_page: false,
+            attention,
             deliveries,
             supplier,
             photo_organizer: cx.new(|_| PhotoOrganizerView::new()),
@@ -104,6 +128,10 @@ impl MainWindow {
             // The archive pages take the focus when they show, so Ctrl+F and
             // F5 work at once (done in render, which has the window).
             self.focus_page = true;
+            // Held photos are only counted by a refresh: count them afresh.
+            if page == Page::Attention {
+                super::refresh_attention(false, cx);
+            }
             cx.notify();
         }
     }
@@ -115,7 +143,7 @@ impl MainWindow {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let attention = super::attention_summary(cx).total();
+        let attention = super::attention_items(cx).total();
         let items = Page::SIDEBAR.map(|page| {
             let item = SidebarMenuItem::new(cx.t(page.key()))
                 .id(page.key())
@@ -315,66 +343,6 @@ impl MainWindow {
         h_flex().gap_2().child(Kbd::label("Ctrl+U")).child(dropdown)
     }
 
-    /// Until the full Perlu Perhatian page: what is waiting, by kind, with a
-    /// button to the page where staff resolve it today.
-    fn attention_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let summary = super::attention_summary(cx);
-        if summary.total() == 0 {
-            return v_flex().child(Label::new(cx.t("attention-none")));
-        }
-        let archives = [
-            (super::UploadKind::Customer, Page::Deliveries),
-            (super::UploadKind::Supplier, Page::SupplierReceipts),
-        ];
-        let mut rows: Vec<(Message, Page)> = Vec::new();
-        for (kind, page) in archives {
-            let index = kind.index();
-            let archive = cx.t(page.key());
-            let mut add = |message: Message, count: usize| {
-                if count > 0 {
-                    rows.push((message.arg("archive", archive.as_ref()), page));
-                }
-            };
-            add(
-                Message::new("attention-identity").arg("count", summary.identity_problems[index]),
-                summary.identity_problems[index],
-            );
-            add(
-                Message::new("attention-similar").arg("count", summary.similar_names[index]),
-                summary.similar_names[index],
-            );
-            add(
-                Message::new("attention-check-failed"),
-                usize::from(summary.check_failed[index]),
-            );
-        }
-        if summary.held_photos > 0 {
-            rows.push((
-                Message::new("attention-held").arg("count", summary.held_photos),
-                Page::PhotoIntake,
-            ));
-        }
-        v_flex()
-            .gap_3()
-            .child(Label::new(cx.t("attention-intro")))
-            .children(rows.into_iter().enumerate().map(|(row, (message, page))| {
-                let open = cx.message(
-                    &Message::new("attention-open").arg("page", cx.t(page.key()).as_ref()),
-                );
-                h_flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .child(Label::new(cx.message(&message)))
-                    .child(
-                        Button::new(("attention-open", row))
-                            .label(open)
-                            .small()
-                            .outline()
-                            .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx))),
-                    )
-            }))
-    }
-
     fn deliveries_page(&self) -> impl IntoElement {
         crate::archive_layout::archive_page(&self.deliveries)
     }
@@ -484,7 +452,7 @@ impl Render for MainWindow {
             }
         }
         let page = match self.page {
-            Page::Attention => self.attention_page(cx).into_any_element(),
+            Page::Attention => self.attention.clone().into_any_element(),
             Page::PhotoIntake => self.photo_organizer.clone().into_any_element(),
             Page::Deliveries => self.deliveries_page().into_any_element(),
             Page::SupplierReceipts => self.supplier.clone().into_any_element(),

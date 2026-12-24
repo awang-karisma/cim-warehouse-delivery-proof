@@ -21,10 +21,8 @@ use std::collections::HashMap;
 
 use jiff::civil::Date;
 use warehouse_delivery_proof::notice::Notice;
-use warehouse_delivery_proof::proof_forum::CustomerPostId;
 use warehouse_delivery_proof::upload_engine::{
-    DeliveryDetails, DeliveryKey, EngineError, IdentityProblem, ProofFolderScan, UnplacedReason,
-    UploadPassReport,
+    DeliveryDetails, DeliveryKey, EngineError, ProofFolderScan, UploadPassReport,
 };
 
 use super::detail_view::{DeliveryDetailView, DetailEvent};
@@ -36,31 +34,6 @@ use super::{
 use crate::i18n::{self, Language, Message};
 use crate::shell::Translate;
 use crate::upload_now_view::MakeEngine;
-
-fn unplaced_reason(reason: &UnplacedReason, supplier: bool) -> Message {
-    let key = match reason {
-        UnplacedReason::Root => "unplaced-reason-root",
-        UnplacedReason::CustomerFolder => "unplaced-reason-customer-folder",
-        UnplacedReason::InvalidDateFormat => "unplaced-reason-invalid-date-format",
-        UnplacedReason::ImpossibleDate => "unplaced-reason-impossible-date",
-        UnplacedReason::FutureDate => "unplaced-reason-future-date",
-        UnplacedReason::TooDeep => "unplaced-reason-too-deep",
-        UnplacedReason::CustomerNameTooLong => "unplaced-reason-customer-name-too-long",
-    };
-    Message::new(if supplier {
-        match key {
-            "unplaced-reason-root" => "supplier-unplaced-reason-root",
-            "unplaced-reason-customer-folder" => "supplier-unplaced-reason-supplier-folder",
-            "unplaced-reason-invalid-date-format" => "supplier-unplaced-reason-invalid-date-format",
-            "unplaced-reason-impossible-date" => "supplier-unplaced-reason-impossible-date",
-            "unplaced-reason-future-date" => "supplier-unplaced-reason-future-date",
-            "unplaced-reason-too-deep" => "supplier-unplaced-reason-too-deep",
-            _ => "supplier-unplaced-reason-name-too-long",
-        }
-    } else {
-        key
-    })
-}
 
 /// A date written out in the active language, e.g. "17 Desember 2026".
 pub fn format_date(cx: &App, date: Date) -> SharedString {
@@ -355,28 +328,6 @@ fn name_cell(name: Option<&str>, cx: &App) -> AnyElement {
     }
 }
 
-/// The notice text of an identity problem, with Customer or Supplier wording.
-fn identity_key(problem: &IdentityProblem, supplier: bool) -> &'static str {
-    match (problem, supplier) {
-        (IdentityProblem::MissingMarker, false) => "identity-missing-marker",
-        (IdentityProblem::MissingMarker, true) => "supplier-identity-missing-marker",
-        (IdentityProblem::AlteredMarker, false) => "identity-altered-marker",
-        (IdentityProblem::AlteredMarker, true) => "supplier-identity-altered-marker",
-        (IdentityProblem::DuplicatePost, false) => "identity-duplicate-post",
-        (IdentityProblem::DuplicatePost, true) => "supplier-identity-duplicate-post",
-        (IdentityProblem::UnknownPost, false) => "identity-unknown-post",
-        (IdentityProblem::UnknownPost, true) => "supplier-identity-unknown-post",
-        (IdentityProblem::AmbiguousHistory, false) => "identity-ambiguous-history",
-        (IdentityProblem::AmbiguousHistory, true) => "supplier-identity-ambiguous-history",
-        (IdentityProblem::UnresolvedCustomer, false) => "identity-unresolved-customer",
-        (IdentityProblem::UnresolvedCustomer, true) => "supplier-identity-unresolved",
-        (IdentityProblem::MissingFolder, false) => "identity-missing-folder",
-        (IdentityProblem::MissingFolder, true) => "supplier-identity-missing-folder",
-        (IdentityProblem::Renamed { .. }, false) => "identity-renamed",
-        (IdentityProblem::Renamed { .. }, true) => "supplier-identity-renamed",
-    }
-}
-
 pub(crate) fn status_tag_kind(status: DeliveryStatus, supplier: bool, cx: &App) -> Tag {
     let tag = match status {
         DeliveryStatus::Uploaded => Tag::success(),
@@ -562,6 +513,14 @@ impl DeliveriesView {
                 match scan {
                     Ok((mut scan, details)) => {
                         view.details = details;
+                        crate::shell::update_folder_attention(
+                            view.upload_kind(),
+                            warehouse_delivery_proof::upload_engine::FolderAttention {
+                                folders: scan.customer_names.clone(),
+                                unplaced_photos: scan.unplaced_photos.clone(),
+                            },
+                            cx,
+                        );
                         crate::shell::update_identity_attention(
                             view.upload_kind(),
                             Ok(
@@ -599,148 +558,6 @@ impl DeliveriesView {
                 view.refresh_rows(cx);
                 if std::mem::take(&mut view.rescan) {
                     view.scan(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn decide_rename(&mut self, customer: String, update_discord: bool, cx: &mut Context<Self>) {
-        let make_engine = self.make_engine.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    make_engine()
-                        .and_then(|engine| engine.decide_customer_rename(&customer, update_discord))
-                })
-                .await;
-            this.update(cx, |view, cx| match result {
-                Ok(()) => view.scan(cx),
-                Err(error) => {
-                    view.scan_error = Some(error.notice().clone());
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn decide_similar(
-        &mut self,
-        customer: String,
-        post: Option<CustomerPostId>,
-        cx: &mut Context<Self>,
-    ) {
-        let make_engine = self.make_engine.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    make_engine()
-                        .and_then(|engine| engine.decide_similar_customer(&customer, post.as_ref()))
-                })
-                .await;
-            this.update(cx, |view, cx| match result {
-                Ok(()) => view.scan(cx),
-                Err(error) => {
-                    view.scan_error = Some(error.notice().clone());
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn restore_marker(&mut self, customer: String, cx: &mut Context<Self>) {
-        let make_engine = self.make_engine.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    make_engine().and_then(|engine| engine.restore_customer_marker(&customer))
-                })
-                .await;
-            this.update(cx, |view, cx| match result {
-                Ok(()) => view.scan(cx),
-                Err(error) => {
-                    view.scan_error = Some(error.notice().clone());
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn resolve_identity(&mut self, customer: String, post: CustomerPostId, cx: &mut Context<Self>) {
-        let make_engine = self.make_engine.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    make_engine()
-                        .and_then(|engine| engine.resolve_customer_identity(&customer, &post))
-                })
-                .await;
-            this.update(cx, |view, cx| match result {
-                Ok(()) => view.scan(cx),
-                Err(error) => {
-                    view.scan_error = Some(error.notice().clone());
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn resolve_history(
-        &mut self,
-        historical: String,
-        customer: String,
-        post: CustomerPostId,
-        cx: &mut Context<Self>,
-    ) {
-        let make_engine = self.make_engine.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    make_engine().and_then(|engine| {
-                        engine.resolve_historical_identity(&historical, &customer, &post)
-                    })
-                })
-                .await;
-            this.update(cx, |view, cx| match result {
-                Ok(()) => view.scan(cx),
-                Err(error) => {
-                    view.scan_error = Some(error.notice().clone());
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn acknowledge_missing(&mut self, customer: String, cx: &mut Context<Self>) {
-        let make_engine = self.make_engine.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    make_engine().and_then(|engine| engine.acknowledge_missing_customer(&customer))
-                })
-                .await;
-            this.update(cx, |view, cx| match result {
-                Ok(()) => view.scan(cx),
-                Err(error) => {
-                    view.scan_error = Some(error.notice().clone());
-                    cx.notify();
                 }
             })
             .ok();
@@ -1057,228 +874,6 @@ impl DeliveriesView {
             .text_color(cx.theme().muted_foreground)
         })
     }
-
-    fn scan_issues(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let scan = self.scan.as_ref();
-        let mut section = v_flex()
-            .gap_2()
-            .child(div().text_lg().child(cx.t(if self.supplier {
-                "supplier-unplaced-heading"
-            } else {
-                "unplaced-heading"
-            })));
-        if let Some(scan) = scan {
-            if scan.unplaced_photos.is_empty() {
-                section = section.child(Label::new(cx.t(if self.supplier {
-                    "supplier-unplaced-empty"
-                } else {
-                    "unplaced-empty"
-                })));
-            }
-            for photo in &scan.unplaced_photos {
-                section = section.child(
-                    v_flex()
-                        .gap_1()
-                        .child(div().child(photo.path.to_string_lossy().into_owned()))
-                        .child(
-                            Label::new(cx.message(&unplaced_reason(&photo.reason, self.supplier)))
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                );
-            }
-            if let Some(error) = &scan.customer_name_warning_error {
-                let problem = cx.message(&Message::from(error.notice()));
-                section = section.child(
-                    Label::new(
-                        cx.message(
-                            &Message::new("customer-warning-lookup-error")
-                                .arg("problem", problem.as_ref()),
-                        ),
-                    )
-                    .text_color(cx.theme().danger),
-                );
-            }
-            for (index, warning) in scan.customer_name_warnings.iter().enumerate() {
-                let mut row = v_flex().gap_2().child(
-                    Label::new(
-                        cx.message(
-                            &Message::new("customer-name-warning")
-                                .arg("customer", warning.customer.as_str())
-                                .arg("existing", warning.existing_title.as_str()),
-                        ),
-                    )
-                    .text_color(cx.theme().warning),
-                );
-                for (candidate_index, candidate) in scan
-                    .identity_candidates
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, candidate)| candidate.title == warning.existing_title)
-                {
-                    let customer = warning.customer.clone();
-                    let post = candidate.id.clone();
-                    let label = cx.message(
-                        &Message::new("identity-link-post")
-                            .arg("title", candidate.title.as_str())
-                            .arg("id", candidate.id.0.as_str()),
-                    );
-                    row = row.child(
-                        Button::new((
-                            "similar-link",
-                            index * scan.identity_candidates.len() + candidate_index,
-                        ))
-                        .small()
-                        .label(label)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.decide_similar(customer.clone(), Some(post.clone()), cx)
-                        })),
-                    );
-                }
-                let customer = warning.customer.clone();
-                row = row.child(
-                    Button::new(("similar-create", index))
-                        .small()
-                        .label(cx.t("intake-create-customer"))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.decide_similar(customer.clone(), None, cx)
-                        })),
-                );
-                section = section.child(row);
-            }
-            for (index, warning) in scan.identity_warnings.iter().enumerate() {
-                let key = identity_key(&warning.problem, self.supplier);
-                let mut row = v_flex().gap_2().child(
-                    Label::new(
-                        cx.message(
-                            &Message::new(key)
-                                .arg("customer", warning.customer.as_str())
-                                .arg(
-                                    "old",
-                                    match &warning.problem {
-                                        IdentityProblem::Renamed { old_name, .. } => {
-                                            old_name.as_str()
-                                        }
-                                        _ => "",
-                                    },
-                                ),
-                        ),
-                    )
-                    .text_color(cx.theme().warning),
-                );
-                if let IdentityProblem::Renamed { kept, .. } = &warning.problem {
-                    let customer = warning.customer.clone();
-                    row = row.child(
-                        Button::new(("rename-discord", index))
-                            .small()
-                            .label(cx.t(if self.supplier {
-                                "supplier-identity-update-discord"
-                            } else {
-                                "identity-update-discord"
-                            }))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.decide_rename(customer.clone(), true, cx)
-                            })),
-                    );
-                    if !kept {
-                        let customer = warning.customer.clone();
-                        row = row.child(
-                            Button::new(("keep-discord", index))
-                                .small()
-                                .label(cx.t("identity-keep-discord"))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.decide_rename(customer.clone(), false, cx)
-                                })),
-                        );
-                    }
-                }
-                if warning.can_restore {
-                    let customer = warning.customer.clone();
-                    row = row.child(
-                        Button::new(("restore-marker", index))
-                            .small()
-                            .label(cx.t("identity-restore"))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.restore_marker(customer.clone(), cx)
-                            })),
-                    );
-                }
-                if matches!(
-                    warning.problem,
-                    IdentityProblem::AmbiguousHistory
-                        | IdentityProblem::UnresolvedCustomer
-                        | IdentityProblem::UnknownPost
-                ) {
-                    for (candidate_index, candidate) in scan.identity_candidates.iter().enumerate()
-                    {
-                        let customer = warning.customer.clone();
-                        let post = candidate.id.clone();
-                        let label = cx.message(
-                            &Message::new("identity-link-post")
-                                .arg("title", candidate.title.as_str())
-                                .arg("id", candidate.id.0.as_str()),
-                        );
-                        row = row.child(
-                            Button::new((
-                                "resolve-identity",
-                                index * scan.identity_candidates.len() + candidate_index,
-                            ))
-                            .small()
-                            .label(label)
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.resolve_identity(customer.clone(), post.clone(), cx);
-                                },
-                            )),
-                        );
-                    }
-                }
-                if warning.problem == IdentityProblem::MissingFolder {
-                    let historical = warning.customer.clone();
-                    row = row.child(
-                        Button::new(("acknowledge-missing", index))
-                            .small()
-                            .label(cx.t("identity-acknowledge-missing"))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.acknowledge_missing(historical.clone(), cx)
-                            })),
-                    );
-                    for (customer_index, customer) in scan.customer_names.iter().enumerate() {
-                        for (candidate_index, candidate) in
-                            scan.identity_candidates.iter().enumerate()
-                        {
-                            let historical = warning.customer.clone();
-                            let customer = customer.clone();
-                            let post = candidate.id.clone();
-                            let label = cx.message(
-                                &Message::new("identity-link-history")
-                                    .arg("folder", customer.as_str())
-                                    .arg("title", candidate.title.as_str())
-                                    .arg("id", candidate.id.0.as_str()),
-                            );
-                            let id = (index * scan.customer_names.len() + customer_index)
-                                * scan.identity_candidates.len()
-                                + candidate_index;
-                            row = row.child(
-                                Button::new(("resolve-history", id))
-                                    .small()
-                                    .label(label)
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.resolve_history(
-                                            historical.clone(),
-                                            customer.clone(),
-                                            post.clone(),
-                                            cx,
-                                        )
-                                    })),
-                            );
-                        }
-                    }
-                }
-                section = section.child(row);
-            }
-        }
-        section
-    }
 }
 
 impl EventEmitter<OpenSettingsPage> for DeliveriesView {}
@@ -1314,15 +909,12 @@ impl Render for DeliveriesView {
             }))
             .on_action(cx.listener(|view, _: &ScanAgain, _, cx| view.scan(cx)))
             .size_full()
-            // Notices below the table are reached by scrolling the page.
-            .overflow_y_scrollbar()
             .gap_3()
             .p_4()
             .child(self.toolbar(cx))
             // The archive page has a definite height: the table takes what is left.
             .child(div().flex_1().min_h(px(280.)).child(body))
-            .children(self.status_line(cx))
-            .child(self.scan_issues(cx));
+            .children(self.status_line(cx));
         view.into_any_element()
     }
 }

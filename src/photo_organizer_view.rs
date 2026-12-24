@@ -36,7 +36,7 @@ fn organizer_forum(settings: &Settings) -> Result<DiscordProofForum, String> {
     ))
 }
 
-fn hold_reason_key(reason: &HoldReason) -> &'static str {
+pub(crate) fn hold_reason_key(reason: &HoldReason) -> &'static str {
     match reason {
         HoldReason::MissingDate => "intake-reason-date",
         HoldReason::MetadataConflict => "intake-reason-conflict",
@@ -175,6 +175,34 @@ impl PhotoOrganizerView {
             holding_start: false,
             window: None,
         }
+    }
+
+    /// Opens the Held Photos review from Perlu Perhatian, with `photo`
+    /// selected when it is in the Holding Folder. With an Organization
+    /// Session open, its review (which lists the photos it holds) stays.
+    pub fn open_held_review(&mut self, photo: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.busy || matches!(&self.review, Some(Ok(_))) {
+            self.held_menu = false;
+            cx.notify();
+            return;
+        }
+        match UploadLedger::open(&database_path()).and_then(|ledger| held_photos(&ledger)) {
+            Ok(held) => self.held_notices = held,
+            Err(error) => {
+                self.folder_error =
+                    Some(Message::new("intake-session-error").arg("detail", error.to_string()));
+            }
+        }
+        if let Some(photo) = photo
+            && self
+                .held_notices
+                .iter()
+                .any(|held| held.moved && held.path == photo)
+        {
+            self.held_selection.insert(photo);
+        }
+        self.held_menu = true;
+        cx.notify();
     }
 
     fn save_draft(&mut self) {

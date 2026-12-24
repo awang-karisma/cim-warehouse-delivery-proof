@@ -12,6 +12,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod archive_layout;
+mod attention_items;
+mod attention_view;
 mod build_info;
 mod deliveries;
 mod heic_only;

@@ -59,7 +59,8 @@ pub fn run(options: Options) {
                 last_error: None,
                 upload_problems: Default::default(),
                 organizer_attention: false,
-                held_photos: 0,
+                held_photos: Vec::new(),
+                folder_attention: Default::default(),
                 identity_attention: [false; 2],
                 identity_state: Default::default(),
                 attention_scan_running: false,
@@ -120,8 +121,11 @@ struct Shell {
     /// window and the tray tooltip until a pass of that archive succeeds.
     upload_problems: uploads::UploadProblems,
     organizer_attention: bool,
-    /// Held photos waiting for staff, for the Perlu Perhatian count.
-    held_photos: usize,
+    /// Held photos waiting for staff, for the Perlu Perhatian page.
+    held_photos: Vec<crate::attention_items::HeldItem>,
+    /// Each archive's folders and Unplaced Photos, indexed by
+    /// [`UploadKind::index`].
+    folder_attention: [warehouse_delivery_proof::upload_engine::FolderAttention; 2],
     /// Customer and Supplier identity attention, indexed by
     /// [`UploadKind::index`]; neither affects the other.
     identity_attention: [bool; 2],
@@ -210,7 +214,11 @@ pub(crate) fn set_organizer_attention(attention: bool, cx: &mut App) {
     refresh_attention(false, cx);
 }
 
-fn apply_organizer_attention(attention: bool, held_photos: Option<usize>, cx: &mut App) {
+fn apply_organizer_attention(
+    attention: bool,
+    held_photos: Option<Vec<crate::attention_items::HeldItem>>,
+    cx: &mut App,
+) {
     let shell = cx.global_mut::<Shell>();
     shell.organizer_revision += 1;
     shell.organizer_attention = attention;
@@ -221,10 +229,27 @@ fn apply_organizer_attention(attention: bool, held_photos: Option<usize>, cx: &m
     cx.refresh_windows();
 }
 
-/// How many Attention Items are waiting, by kind.
-fn attention_summary(cx: &App) -> attention::AttentionSummary {
+/// Every Attention Item waiting, grouped by kind, for the Perlu Perhatian
+/// page and its count.
+pub(crate) fn attention_items(cx: &App) -> crate::attention_items::Collected {
     let shell = cx.global::<Shell>();
-    attention::AttentionSummary::new(&shell.identity_state, shell.held_photos)
+    let archives = UploadKind::ALL.map(|kind| {
+        shell.identity_state[kind.index()].archive(&shell.folder_attention[kind.index()])
+    });
+    crate::attention_items::collect(&archives, &shell.held_photos)
+}
+
+/// Records an archive's folders and Unplaced Photos from a folder scan.
+pub(crate) fn update_folder_attention(
+    kind: UploadKind,
+    folders: warehouse_delivery_proof::upload_engine::FolderAttention,
+    cx: &mut App,
+) {
+    let slot = &mut cx.global_mut::<Shell>().folder_attention[kind.index()];
+    if *slot != folders {
+        *slot = folders;
+        cx.refresh_windows();
+    }
 }
 
 fn refresh_attention(include_identity: bool, cx: &mut App) {
@@ -242,40 +267,54 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     settings::{Settings, database_path, settings_path},
                     upload_ledger::UploadLedger,
                 };
-                let organizer = (|| -> Result<(bool, usize), String> {
-                    let settings_path = settings_path();
-                    let database_path = database_path();
-                    let settings = if settings_path.try_exists().map_err(|e| e.to_string())? {
-                        Some(Settings::load(&settings_path).map_err(|e| e.to_string())?)
-                    } else {
-                        None
-                    };
-                    if settings.is_none()
-                        && !database_path.try_exists().map_err(|e| e.to_string())?
-                    {
-                        return Ok((false, 0));
-                    }
-                    let ledger = UploadLedger::open(&database_path).map_err(|e| e.to_string())?;
-                    Ok((
-                        attention::organizer_attention(settings.as_ref(), &ledger)?,
-                        attention::held_photo_count(settings.as_ref(), &ledger)?,
-                    ))
-                })();
+                let organizer =
+                    (|| -> Result<(bool, Vec<crate::attention_items::HeldItem>), String> {
+                        let settings_path = settings_path();
+                        let database_path = database_path();
+                        let settings = if settings_path.try_exists().map_err(|e| e.to_string())? {
+                            Some(Settings::load(&settings_path).map_err(|e| e.to_string())?)
+                        } else {
+                            None
+                        };
+                        if settings.is_none()
+                            && !database_path.try_exists().map_err(|e| e.to_string())?
+                        {
+                            return Ok((false, Vec::new()));
+                        }
+                        let ledger =
+                            UploadLedger::open(&database_path).map_err(|e| e.to_string())?;
+                        Ok((
+                            attention::organizer_attention(settings.as_ref(), &ledger)?,
+                            attention::held_items(settings.as_ref(), &ledger)?,
+                        ))
+                    })();
                 let identity = include_identity.then(|| {
+                    use warehouse_delivery_proof::upload_engine::{FolderAttention, UploadEngine};
                     let store = warehouse_delivery_proof::credentials::KeyringCredentialStore;
-                    [
+                    // The folder scan rides along with the identity check:
+                    // it needs neither Discord nor photo hashing.
+                    let mut folders: [Option<FolderAttention>; 2] = Default::default();
+                    let mut check = |engine: &UploadEngine, kind: UploadKind| {
+                        match engine.scan_folder_attention() {
+                            Ok(scan) => folders[kind.index()] = Some(scan),
+                            Err(error) => log::warn!("cannot scan folders for attention: {error}"),
+                        }
+                        engine.scan_identity_attention()
+                    };
+                    let scans = [
                         attention::identity_attention(&settings_path(), &store, || {
                             warehouse_delivery_proof::settings::upload_engine()
-                                .and_then(|engine| engine.scan_identity_attention())
+                                .and_then(|engine| check(&engine, UploadKind::Customer))
                                 .map(Some)
                         }),
                         attention::identity_attention(&settings_path(), &store, || {
                             match warehouse_delivery_proof::settings::supplier_upload_engine()? {
-                                Some(engine) => engine.scan_identity_attention().map(Some),
+                                Some(engine) => check(&engine, UploadKind::Supplier).map(Some),
                                 None => Ok(None),
                             }
                         }),
-                    ]
+                    ];
+                    (scans, folders)
                 });
                 (organizer, identity)
             })
@@ -298,10 +337,16 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     }
                 }
             }
-            for (kind, identity) in UploadKind::ALL
+            let (scans, folders) = result.1.unzip();
+            for (kind, folders) in UploadKind::ALL
                 .into_iter()
-                .zip(result.1.into_iter().flatten())
+                .zip(folders.into_iter().flatten())
             {
+                if let Some(folders) = folders {
+                    update_folder_attention(kind, folders, cx);
+                }
+            }
+            for (kind, identity) in UploadKind::ALL.into_iter().zip(scans.into_iter().flatten()) {
                 let index = kind.index();
                 if cx.global::<Shell>().identity_revision[index] != identity_revision[index] {
                     continue;
@@ -310,6 +355,7 @@ fn refresh_attention(include_identity: bool, cx: &mut App) {
                     Ok(Some(scan)) => update_identity_attention(kind, Ok(scan), cx),
                     Ok(None) => {
                         let shell = cx.global_mut::<Shell>();
+                        shell.folder_attention[index] = Default::default();
                         shell.identity_state[index].unconfigured();
                         shell.identity_attention[index] =
                             shell.identity_state[index].needs_attention();

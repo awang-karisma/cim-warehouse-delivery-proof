@@ -284,6 +284,50 @@ fn identity_attention_does_not_read_photo_bytes() {
     assert!(attention.customer_name_warning_error.is_none());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn folder_attention_lists_folders_and_unplaced_photos_without_reading_photos_or_discord() {
+    use std::os::unix::fs::symlink;
+    use warehouse_delivery_proof::upload_engine::{FolderAttention, UnplacedPhoto, UnplacedReason};
+    let world = World::new();
+    let root = world.put("root.jpg", "red-8x6.jpg");
+    let folder = world.proof_folder.path().join("Customer/2026-12-17");
+    fs::create_dir_all(&folder).unwrap();
+    symlink("/proc/self/mem", folder.join("unreadable.jpg")).unwrap();
+    fs::create_dir_all(world.proof_folder.path().join("Empty")).unwrap();
+    world
+        .forum
+        .fail_next_call(ProofForumError::Unavailable("offline".into()));
+
+    let mut attention = world.engine().scan_folder_attention().unwrap();
+    attention.folders.sort();
+    assert_eq!(
+        attention,
+        FolderAttention {
+            folders: names(&["Customer", "Empty"]),
+            unplaced_photos: vec![UnplacedPhoto {
+                path: root,
+                reason: UnplacedReason::Root,
+            }],
+        }
+    );
+    assert!(
+        world.forum.list_customer_posts().is_err(),
+        "Discord was not asked"
+    );
+    let supplier = world.put_supplier("CV Maju/loose.jpg", "red-8x6.jpg");
+    assert_eq!(
+        world.supplier_engine().scan_folder_attention().unwrap(),
+        FolderAttention {
+            folders: names(&["CV Maju"]),
+            unplaced_photos: vec![UnplacedPhoto {
+                path: supplier,
+                reason: UnplacedReason::CustomerFolder,
+            }],
+        }
+    );
+}
+
 #[test]
 fn first_pass_creates_the_customer_post_and_posts_the_delivery_labelled_in_indonesian() {
     let world = World::new();
