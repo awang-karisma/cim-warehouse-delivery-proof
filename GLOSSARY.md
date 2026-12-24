@@ -14,7 +14,8 @@ _Avoid_: Courier
 
 **Supplier Receipt**:
 An inbound receipt of goods from a **Supplier** at the warehouse, documented with photos taken during unboxing.
-_Avoid_: Delivery, invoice
+_In Indonesian_: penerimaan barang
+_Avoid_: Delivery, invoice, barang masuk (clashes with "Foto Masuk")
 
 **Delivery Staff**:
 A company employee who makes deliveries and takes the photos that prove them.
@@ -76,7 +77,13 @@ _Avoid_: Queued photo, new photo
 
 **Unplaced Photo**:
 A photo in the Proof Folder that is not inside a validly named Delivery Folder, so it can't be attributed to a Delivery and is not uploaded.
+_In Indonesian_: foto yang belum ditempatkan
 _Avoid_: Orphan, unsorted photo
+
+**Attention Item**:
+Something staff must resolve by hand before photos can be organized or archived: an identity problem with a Customer or Supplier folder, a similar-name decision, a held photo, or an Unplaced Photo. A stopped upload is not an Attention Item.
+_In Indonesian_: perlu perhatian
+_Avoid_: Alert, warning, problem, issue
 
 ## Discord
 
