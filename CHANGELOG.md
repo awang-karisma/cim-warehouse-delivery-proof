@@ -1,3 +1,10 @@
+## [0.1.0-dev.6](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.5...v0.1.0-dev.6) (2026-12-24)
+
+### Features
+
+* add supplier receipts workspace ([313458a](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/313458a638f80252f4d622b84ca6ccc2d707de0a))
+* guide organization review workflow ([ffadb6b](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/ffadb6b5ef50a2701b070224e4ae948e05e9857e))
+
 ## [0.1.0-dev.5](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.4...v0.1.0-dev.5) (2026-12-24)
 
 ### Features
