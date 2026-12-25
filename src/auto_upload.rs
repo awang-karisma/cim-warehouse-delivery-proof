@@ -87,6 +87,9 @@ pub struct PassScheduler {
     retry_at: Option<Instant>,
     requested: bool,
     running: bool,
+    /// The settings revision last seen; a new one means setup finished or
+    /// Pengaturan saved, so the archive may only now be able to upload.
+    settings_revision: u64,
 }
 
 impl PassScheduler {
@@ -101,12 +104,22 @@ impl PassScheduler {
             retry_at: None,
             requested: true,
             running: false,
+            settings_revision: 0,
         }
     }
 
     /// Asks for a pass as soon as none is running.
     pub fn request(&mut self) {
         self.requested = true;
+    }
+
+    /// The settings' current revision: a new one asks for a pass, so an
+    /// archive set up after start-up uploads without waiting for the rescan.
+    pub fn settings_revision(&mut self, revision: u64) {
+        if revision != self.settings_revision {
+            self.settings_revision = revision;
+            self.requested = true;
+        }
     }
 
     /// The watcher saw a change in the folder at `now`. No photo it touched
@@ -320,5 +333,22 @@ mod tests {
         scheduler.finished(clock.now(), None);
         clock.advance(Duration::from_secs(1));
         assert!(!scheduler.poll(clock.now()), "the retry is used up");
+    }
+
+    #[test]
+    fn a_settings_save_starts_a_pass_without_waiting_for_the_rescan() {
+        let clock = ManualStopwatch::default();
+        let mut scheduler = PassScheduler::new(RESCAN, QUIET_PERIOD, clock.now());
+        assert!(scheduler.poll(clock.now()));
+        scheduler.finished(clock.now(), None);
+
+        scheduler.settings_revision(0);
+        assert!(!scheduler.poll(clock.now()), "the revision it started with");
+
+        scheduler.settings_revision(1);
+        assert!(scheduler.poll(clock.now()), "setup or Pengaturan saved");
+        scheduler.finished(clock.now(), None);
+        scheduler.settings_revision(1);
+        assert!(!scheduler.poll(clock.now()), "the same save only once");
     }
 }

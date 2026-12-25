@@ -49,6 +49,12 @@ pub(crate) fn revision(cx: &App) -> u64 {
     cx.try_global::<SettingsRevision>().map_or(0, |r| r.0)
 }
 
+/// Tells every view that keeps a copy of the settings, and the uploaders,
+/// that the settings changed on disk.
+pub(crate) fn bump_revision(cx: &mut App) {
+    cx.update_default_global::<SettingsRevision, _>(|revision, _| revision.0 += 1);
+}
+
 /// The unsaved-changes rule, free of the window so it can be tested.
 pub(crate) mod rules {
     /// The sections of Pengaturan, in the order of its sidebar.
@@ -567,7 +573,7 @@ impl SettingsView {
     fn after_save(&mut self, saved: bool, cx: &mut Context<Self>) {
         if saved {
             self.nav.proceed();
-            cx.update_default_global::<SettingsRevision, _>(|revision, _| revision.0 += 1);
+            bump_revision(cx);
         } else {
             self.nav.stay();
         }

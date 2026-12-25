@@ -53,6 +53,9 @@ impl AppRoot {
         window_handle: gpui::AnyWindowHandle,
     ) {
         cx.subscribe(setup, move |root, _, _: &SetupCompleted, cx| {
+            // The uploaders found nothing to upload to at start-up; let
+            // them try now rather than at the next rescan.
+            crate::settings_view::bump_revision(cx);
             if let Ok(main) = cx.update_window(window_handle, |_, window, cx| {
                 cx.new(|cx| crate::shell::main_window::MainWindow::new(window, cx))
             }) {

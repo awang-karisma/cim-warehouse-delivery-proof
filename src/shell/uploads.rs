@@ -169,6 +169,8 @@ impl Uploader {
         if self.changed.swap(false, Ordering::Relaxed) {
             self.scheduler.folder_changed(now);
         }
+        self.scheduler
+            .settings_revision(crate::settings_view::revision(cx));
         let progress = lock(&self.progress).clone();
         if progress != self.shown_progress {
             self.shown_progress = progress;
