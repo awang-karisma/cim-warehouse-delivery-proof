@@ -14,7 +14,7 @@
 - [x] Ctrl+1–4 switch to the sidebar pages in order
 - [x] Restoring the window state, including an off-screen position, is unit-tested
 - [x] Every new piece of UI text exists in both catalogs
-- [ ] Checked in the real window at 1366 × 768; the maximised start is a manual check on the office PC
+- [x] Checked in the real window at 1366 × 768; the maximised start is a manual check on the office PC
 
 ## Comments
 
@@ -29,4 +29,7 @@ Left for a person on the office Windows PC:
 
 - [ ] The first start opens maximised. A moved or resized window reopens where it was left, and a maximised one reopens maximised.
 - [ ] A window saved on a screen that is gone reopens maximised.
-- [ ] The Badge count next to Perlu Perhatian looks right with a few Attention Items, at 1366 × 768.
+- [x] The Badge count next to Perlu Perhatian looks right with a few Attention Items, at 1366 × 768.
+- Linux real-window check, 2026-12-25 (continued), at 1366 × 768 against the live test bot and test server, a temp Photo Intake Folder of 20 JPEG and 2 HEIC photos plus a copy of one JPEG, and a local, uncommitted stand-in for the credential store:
+  - The Badge showed 1, 2 and 3 as Attention Items came and went, and reads well in both themes.
+  - Window restore can't be judged on Hyprland: the compositor tiles the window, and the app saved `maximized = true` with the tiled size even after the window was floated and resized. The first maximised start, restore and the missing-screen case stay for the office Windows PC.

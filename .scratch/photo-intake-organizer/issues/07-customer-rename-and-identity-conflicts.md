@@ -8,16 +8,22 @@
 
 - [x] A rename is detected only for a Customer folder already linked to an uploaded Discord Customer Post.
 - [x] New or never-uploaded Customer folders do not produce rename notices.
-- [ ] The notice shows the old and new folder names and offers Update Discord Customer Post or Keep Discord Name.
+- [x] The notice shows the old and new folder names and offers Update Discord Customer Post or Keep Discord Name.
 - [x] The marker's stored folder name changes only after the staff decision is resolved.
 - [x] Updating the Discord Customer Post title keeps it mirrored to the current local folder name.
-- [ ] Keeping the Discord name leaves the mismatch visible for later handling.
-- [ ] Missing or altered markers offer restoration from the stored identity.
+- [x] Keeping the Discord name leaves the mismatch visible for later handling.
+- [x] Missing or altered markers offer restoration from the stored identity.
 - [x] Two folders with the same Discord Post ID produce an identity conflict and do not silently upload.
-- [ ] Customer-name similarity warnings require explicit link-existing or create-new handling.
+- [x] Customer-name similarity warnings require explicit link-existing or create-new handling.
 - [ ] Notices persist in-app and produce tray/OS notifications when available.
 
 ## Comments
 
 - `UploadEngine::scan_identity_attention` checks identity and name warnings without hashing photos or writing to Discord. The shell runs it during hidden startup and background refresh, combines it with organizer attention in the tray, and retains existing warnings when lookup fails. Core rename and conflict operations are covered through the fake Proof Forum and ledger.
 - On the office desktop, verify the old/new name notice, both rename choices, the retained mismatch, marker restoration, and explicit similar-name decisions in Deliveries. Verify tray attention from hidden startup and actual OS notification delivery. The live Proof Forum and setup contracts passed; they do not verify the desktop workflow.
+- Linux real-window check, 2026-12-25 (continued), at 1366 × 768 against the live test bot and test server, a temp Photo Intake Folder of 20 JPEG and 2 HEIC photos plus a copy of one JPEG, and a local, uncommitted stand-in for the credential store:
+  - Renaming a Customer folder stopped uploads ("Selesaikan peringatan identitas Pelanggan sebelum mengunggah.") and Perlu Perhatian showed "Folder Pelanggan berubah dari … menjadi …" with "Perbarui Post Pelanggan Discord" and "Pertahankan nama Discord".
+  - Perbarui renamed the Discord thread (read back through the API) and uploads went on. Pertahankan kept the Discord name, uploads went on, and the notice stayed with "Nama Discord dipertahankan. Perbarui Post Discord bila sudah siap.", outside the Badge count.
+  - Deleting `.metadata` gave "penanda identitas Pelanggan hilang", altering its `post_id` gave "penanda identitas Pelanggan telah diubah"; "Pulihkan penanda" wrote back a file identical to the original both times.
+  - Not checked: tray/OS notifications for these notices.
+  - Findings: an open Perlu Perhatian page and its Badge don't update when a notice appears or is resolved; they change only after leaving the page and coming back, so "Terapkan" looks like it did nothing. A missing or altered marker is noticed at the next upload pass (up to 5 minutes, or "Unggah sekarang"), not when the file changes. After the rename, the first message in the Discord post still says the old Customer name (only the thread title changes). `delivery_staff` (and likely `delivery_couriers`) is keyed by the folder name, so after a rename Pengiriman shows "—" for the renamed Delivery's Responsible Staff, though the Discord label still has it; the label edits after a rename are logged under the old name and repeat on later passes with unchanged text.

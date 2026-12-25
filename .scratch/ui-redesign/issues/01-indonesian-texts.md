@@ -23,3 +23,6 @@
   - Seen: Perlu Perhatian, Foto Masuk (before a scan), Pengiriman table and detail, Pengaturan → Koneksi Discord, the status bar and the stopped-upload banner. Nothing else cut off.
   - Still cut off: long Customer names in the Pengiriman table (clipped with no ellipsis, see 02), so the box stays open.
   - Not seen yet: Penerimaan Barang, the rest of Pengaturan, the Photo Intake review steps (the screen locked during the check).
+- Linux real-window check, 2026-12-25 (continued), at 1366 × 768 against the live test bot and test server, a temp Photo Intake Folder of 20 JPEG and 2 HEIC photos plus a copy of one JPEG, and a local, uncommitted stand-in for the credential store:
+  - Still open: Customer names in the Pengiriman table clip mid-letter, in both themes.
+  - Other wording found: Foto Masuk on a fresh setup says "Tidak dapat memulai sesi pengelompokan: Photo Intake Folder is not configured" (an untranslated error); the setup wizard step is "Arsip supplier (opsional)" where the rest of the app says Pemasok; the `DatePicker` calendar shows English month and day names; dates in the final review and the photo tooltip are ISO; in English, "Duplicates folder" is the only folder label not in Title Case.
