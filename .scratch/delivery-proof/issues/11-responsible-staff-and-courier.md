@@ -24,3 +24,6 @@
 - Supplier Receipts: no Responsible Staff or Courier. A Supplier engine's `set_delivery_details` returns `upload-error-supplier-details`, its labels stay the date alone, and the Supplier detail view has no editor.
 - Detail view: `src/deliveries/details_editor.rs` (`DeliveryDetailsEditor`), added to Customer Deliveries by `DeliveryDetailView::add_details_editor`. It has two text fields, each with buttons for the names used before (`UploadEngine::known_names`, filtered by what is typed, up to 8), and a save button. Engine tests: `tests/delivery_details.rs`.
 - Left for a person: check the editor in the real window (load, pick a name, save, the saved and error states, both languages) and on the office Windows PC. Nobody has driven the window yet. The live test run also left `bk-test-…` Customer Posts in the test server's Proof Forum, which need tidying.
+- **Linux real-window check, 2026-12-25** (driver build, own XDG folders, test bot from `.env`, Indonesian, dark theme, 1366 × 768):
+  - In a Delivery's detail page, typing "Budi Santoso" and "BSA" and clicking "Simpan nama" shows "Tersimpan." and edits the Discord message in place to "21 Desember 2026\nPenanggung jawab: Budi Santoso\nKurir: BSA" (read back from Discord; both attachments kept).
+  - Not checked: name suggestions, the error state, English, the office Windows PC.

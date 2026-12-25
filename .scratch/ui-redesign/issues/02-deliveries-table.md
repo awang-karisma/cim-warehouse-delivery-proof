@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-human
+**Status:** done
 
 - [x] The table fills the available height instead of the fixed 320 px (`src/deliveries/table_view.rs`)
 - [x] Arrow keys and a single click only select a row; Enter or double-click opens the Delivery's detail
@@ -14,7 +14,7 @@
 - [x] Ctrl+F focuses the table's search and F5 rescans, with `Kbd` hints
 - [x] The select-versus-open rule and the return-to-row rule are unit-tested outside the view
 - [x] Every new piece of UI text exists in both catalogs
-- [ ] Checked in the real window at 1366 × 768
+- [x] Checked in the real window at 1366 × 768
 
 ## Comments
 
@@ -23,3 +23,6 @@
 - Empty states: "no Deliveries" offers "Pindai ulang"; a failed scan and an unconfigured Penerimaan Barang (`src/supplier_view.rs`) offer "Buka Pengaturan", which switches to the Settings tab through `OpenSettingsPage`. A failed rescan over rows already shown keeps the rows and shows the error on the status line.
 - Ctrl+F and F5 work while focus is inside the view (the filter, the table); with nothing focused they do nothing. Returning from the detail focuses the table.
 - The table rescans when the detail closes, so saved Staff and Courier names show.
+- **Linux real-window check, 2026-12-25** (driver build, own XDG folders, test bot from `.env`, Indonesian, dark theme, 1366 × 768):
+  - Clicking a row selects it, Up/Down move the selection, Enter opens the full-page detail, Esc is shown on the way back.
+  - Findings for a follow-up: a long Customer name ("bk-test-gui Toko Sumber Rejeki Makmur Sejahtera") is clipped mid-letter with no ellipsis; the selected-row highlight is very faint in the dark theme; the green "Semua terunggah" badge text has low contrast on its fill.
