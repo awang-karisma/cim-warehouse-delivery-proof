@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 09, 11, 13 (the live end-to-end test sets Responsible Staff, then verifies and frees space)
 
-**Status:** ready-for-agent
+**Status:** wontfix
 
 - [ ] Human prerequisite (maintainer):
   - create a new test-only bot and token;
@@ -25,3 +25,4 @@
 - Human prerequisite: the test-only bot and the test server are ready (`BUKTI_KIRIM_TEST_*` in `.env`, README "Live Discord tests"). Still to do: adding the three values as GitHub Actions secrets.
 - `.github/workflows/release.yml` doesn't run the live tests yet; locally, `tests/proof_forum_contract.rs` and `tests/setup_contract.rs` skip without the variables. The README documents the variable names, not the secret names or how to prepare the server.
 - The CI wiring and cleanup step could land before 11 and 13; the end-to-end test can't.
+- **Won't fix (2026-12-25):** the maintainer decided the live Discord tests stay local-only. CI never runs them and gets no Discord secrets; the maintainer runs them against the real Discord API from `.env` when a change touches the Discord adapter or setup (README "Live Discord tests"). The live end-to-end engine test and the cleanup step were only planned here, so they are dropped too: `bk-test-…` Customer Posts are tidied by hand. Write a new ticket if a local end-to-end test is wanted later.

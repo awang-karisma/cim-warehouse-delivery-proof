@@ -122,7 +122,7 @@ on Linux, `%APPDATA%\warehouse-delivery-proof\` on Windows). See ADR 0004.
 
 ## Live Discord tests
 
-`tests/proof_forum_contract.rs` runs the Proof Forum port contract against the in-memory fake every time, and against the real Discord adapter when these are set (otherwise those tests skip and say so):
+`tests/proof_forum_contract.rs` runs the Proof Forum port contract against the in-memory fake every time, and against the real Discord adapter when these are set (otherwise those tests skip and say so). `tests/setup_contract.rs` checks first-run setup against the same server. Put them in the git-ignored `.env` (see `.env.example`) and load it with `set -a; source .env; set +a`:
 
 | Variable | Value |
 |---|---|
@@ -132,4 +132,4 @@ on Linux, `%APPDATA%\warehouse-delivery-proof\` on Windows). See ADR 0004.
 
 Rate limits, retries and the 401/403/404 mapping can't be provoked reliably on the live server, so `tests/discord_adapter.rs` replays recorded Discord responses from `tests/fixtures/discord/` through an injected transport, with no network and no real waiting. The 401, 403 and 404 responses were recorded from discord.com; the 429 and 5xx ones follow Discord's documented shapes.
 
-The live tests title their Customer Posts `bk-test-<time>-<pid> <Customer>` and run one at a time. Never commit or log the token.
+The live tests run only locally: CI has no Discord secrets, so there they always skip. Run them when a change touches the Discord adapter or setup. They title their Customer Posts `bk-test-<time>-<pid> <Customer>` and run one at a time; nothing deletes those posts, so tidy the test server's Proof Forum by hand afterwards. Never commit or log the token.

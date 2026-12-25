@@ -11,7 +11,8 @@
 - [x] Clicking a notification brings the window to the front on Perlu Perhatian
 - [x] The existing rules for when to notify and the modal fallback in `src/shell/attention.rs` are kept and stay tested
 - [x] Every new piece of UI text exists in both catalogs
-- [ ] Manual check on the office PC: the notification shows as Bukti Kirim, not Windows PowerShell, and a click opens Perlu Perhatian
+- [x] Manual check on the office PC: the notification shows as Bukti Kirim, not Windows PowerShell
+- [ ] Manual check on the office PC: clicking a notification opens Perlu Perhatian
 
 ## Comments
 
@@ -21,3 +22,4 @@
 - GPUI cannot report whether the system showed a notification, so `DesktopNotifier::send` always counts as delivered and the modal fallback (`modal_required`) no longer fires from a failed post. The function and its tests are kept.
 - Platforms: Windows (toast via the `windows` crate and a registry AUMID entry; no DLL to package; clicks reported), Linux (freedesktop notification through notify-rust inside gpui_platform_linux; clicks reported when the daemon supports actions; needs a notification daemon). `notify-rust` is removed from Cargo.toml; it stays in Cargo.lock only as a dependency of gpui_platform_linux.
 - Not done: the manual check on the office PC (notification titled Bukti Kirim, not Windows PowerShell; click opens Perlu Perhatian). No notification daemon ran on the dev machine, so the click was not tried on Linux either. No new UI strings.
+- **Windows check, 2026-12-25:** the maintainer confirmed on the office PC that notifications show as Bukti Kirim. The click opening Perlu Perhatian wasn't mentioned, so that box stays open.

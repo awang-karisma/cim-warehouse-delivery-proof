@@ -11,10 +11,12 @@
 - [x] Fixed widths that cut off Indonesian labels are made flexible
 - [x] The app follows the system light or dark appearance (`Theme::sync_system_appearance`) and updates when it changes
 - [x] Notice, status and banner colours are readable in both themes
-- [ ] Checked in the real window in both themes and both languages at 1366 × 768; the Windows theme follow is a manual check on the office PC
+- [ ] Checked in the real window in both themes and both languages at 1366 × 768
+- [x] The app follows the Windows theme on the office PC
 
 ## Comments
 
 - Done: `src/severity.rs` (`Severity`, `setup_status`) picks success/info/error colour for the wizard status line in `src/setup.rs`; the Photo Intake current step uses `primary` in `src/photo_organizer_view.rs`; blockers, photo warnings and similar-name/identity warnings use the `warning` colour instead of `danger` (`photo_organizer_view.rs`, `src/deliveries/table_view.rs`); suggestion buttons in `src/deliveries/details_editor.rs` are `small`; fixed 320/240 px widths there and in the table toolbar are now `w_full` with min/max; `Theme::sync_system_appearance` runs when the main window opens and on `observe_window_appearance` (`src/shell/mod.rs`).
 - The startup panic found here (`refresh_tray` called while an `Uploader` was being updated) is fixed in `src/shell/mod.rs`: `refresh_tray` and `set_upload_problem` defer `tray::retranslate`.
 - Left for a person: the last box. The real-window check on Linux could not be captured: the driver has no screenshot on this platform, and on the shared desktop another window covered the app. The app started and took the driver's `appearance light`/`dark` commands without errors, but colours and 1366 × 768 label fit were not seen. Check light and dark, both languages, the wizard status line, the Photo Intake stepper and warning text contrast, and that the app follows the Windows theme on the office PC.
+- **Windows check, 2026-12-25:** the maintainer confirmed on the office PC that the app follows the Windows theme. Still open: colours and label fit in both themes and both languages at 1366 × 768.

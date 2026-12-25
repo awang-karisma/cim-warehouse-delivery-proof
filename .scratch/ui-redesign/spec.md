@@ -1,6 +1,6 @@
 # Spec: Main window redesign
 
-Status: ready-for-agent
+Status: ready-for-human
 
 ## Problem Statement
 
