@@ -75,6 +75,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0008_supplier_identity.sql",
         sql: include_str!("../migrations/0008_supplier_identity.sql"),
     },
+    Migration {
+        version: 9,
+        name: "0009_renamed_delivery_details.sql",
+        sql: include_str!("../migrations/0009_renamed_delivery_details.sql"),
+    },
 ];
 
 /// `migrations/released.txt`: `<file name> <checksum>` per released migration.

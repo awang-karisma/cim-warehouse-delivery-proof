@@ -101,6 +101,22 @@ fn tables(namespace: UploadNamespace) -> Tables {
     }
 }
 
+/// A linked Customer folder renamed outside the app: its Deliveries'
+/// Responsible Staff and Courier follow it to the new name. A name already
+/// set under the new name for the same date is kept.
+fn move_delivery_details(db: &Connection, old: &str, new: &str) -> io::Result<()> {
+    for table in ["delivery_staff", "delivery_couriers"] {
+        db.execute(
+            &format!("UPDATE OR IGNORE {table} SET customer = ?2 WHERE customer = ?1"),
+            (old, new),
+        )
+        .map_err(sql)?;
+        db.execute(&format!("DELETE FROM {table} WHERE customer = ?1"), [old])
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
 fn sql(error: rusqlite::Error) -> io::Error {
     io::Error::other(error)
 }
@@ -290,15 +306,21 @@ pub(crate) fn reconcile(
                         can_restore: false,
                     });
                 }
-                db.execute(&format!("UPDATE {} SET folder_name = ?1, marker_written = 1, missing_acknowledged = 0, marker_folder_name = ?3 WHERE post_id = ?2", t.links), (name, &marker.post_id, &marker.folder_name)).map_err(sql)?;
-                db.execute(
-                    &format!(
-                        "INSERT OR IGNORE INTO {} ({}, post_id) VALUES (?1, ?2)",
-                        t.posts, t.posts_column
-                    ),
-                    (name, &marker.post_id),
-                )
-                .map_err(sql)?;
+                let transaction = db.unchecked_transaction().map_err(sql)?;
+                if t.namespace == "customer" && link.name != *name {
+                    move_delivery_details(&transaction, &link.name, name)?;
+                }
+                transaction.execute(&format!("UPDATE {} SET folder_name = ?1, marker_written = 1, missing_acknowledged = 0, marker_folder_name = ?3 WHERE post_id = ?2", t.links), (name, &marker.post_id, &marker.folder_name)).map_err(sql)?;
+                transaction
+                    .execute(
+                        &format!(
+                            "INSERT OR IGNORE INTO {} ({}, post_id) VALUES (?1, ?2)",
+                            t.posts, t.posts_column
+                        ),
+                        (name, &marker.post_id),
+                    )
+                    .map_err(sql)?;
+                transaction.commit().map_err(sql)?;
             }
             Some(None) => warnings.push(IdentityWarning {
                 customer: name.clone(),

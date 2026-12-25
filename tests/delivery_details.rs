@@ -322,3 +322,92 @@ fn supplier_receipts_take_no_names_and_keep_date_labels() {
         .collect();
     assert_eq!(labels, ["17 Desember 2026"]);
 }
+
+#[test]
+fn a_renamed_customer_folder_keeps_its_staff_and_courier_and_its_labels() {
+    let world = World::new();
+    world.photos("Old", "2026-12-17", "IMG", 1);
+    world.engine().upload_pass().unwrap();
+    world.set(&key("Old", 17), "Budi", "BSA");
+    assert_eq!(world.labels("Old"), [BOTH]);
+
+    fs::rename(
+        world.proof_folder.path().join("Old"),
+        world.proof_folder.path().join("New"),
+    )
+    .unwrap();
+    let engine = world.engine();
+    assert_eq!(engine.scan().unwrap().identity_warnings.len(), 1);
+    engine.decide_customer_rename("New", false).unwrap();
+
+    assert_eq!(
+        world.engine().delivery_details(&key("New", 17)).unwrap(),
+        details("Budi", "BSA"),
+        "the names follow the folder"
+    );
+    for pass in 0..2 {
+        world.engine().upload_pass().unwrap();
+        assert_eq!(world.labels("Old"), [BOTH], "after pass {pass}");
+    }
+}
+
+#[test]
+fn renaming_the_folder_and_updating_the_discord_post_keeps_the_labels_too() {
+    let world = World::new();
+    world.photos("Old", "2026-12-17", "IMG", 1);
+    world.engine().upload_pass().unwrap();
+    world.set(&key("Old", 17), "Budi", "BSA");
+    fs::rename(
+        world.proof_folder.path().join("Old"),
+        world.proof_folder.path().join("New"),
+    )
+    .unwrap();
+    let engine = world.engine();
+    assert_eq!(engine.scan().unwrap().identity_warnings.len(), 1);
+    engine.decide_customer_rename("New", true).unwrap();
+
+    for pass in 0..2 {
+        world.engine().upload_pass().unwrap();
+        assert_eq!(world.labels("New"), [BOTH], "after pass {pass}");
+    }
+}
+
+#[test]
+fn names_left_under_a_renamed_folders_old_name_are_moved_by_the_migration() {
+    use warehouse_delivery_proof::database::{MIGRATIONS, checksum};
+    let world = World::new();
+    let db = rusqlite::Connection::open(world.ledger_path()).unwrap();
+    db.execute_batch("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))) STRICT;").unwrap();
+    for migration in MIGRATIONS.iter().take_while(|m| m.version <= 8) {
+        db.execute_batch(migration.sql).unwrap();
+        db.execute(
+            "INSERT INTO schema_migrations(version, name, checksum) VALUES (?1, ?2, ?3)",
+            (migration.version, migration.name, checksum(migration.sql)),
+        )
+        .unwrap();
+    }
+    // As the app left a folder renamed from Old to New before the fix.
+    db.execute_batch(
+        "INSERT INTO customer_posts(customer, post_id) VALUES ('Old', 'P'), ('New', 'P'), ('Other', 'Q');
+         INSERT INTO customer_links(post_id, folder_name, marker_written) VALUES ('P', 'New', 1), ('Q', 'Other', 1);
+         INSERT INTO delivery_staff VALUES ('Old', '2026-12-17', 'Budi'), ('Other', '2026-12-17', 'Wayan');
+         INSERT INTO delivery_couriers VALUES ('Old', '2026-12-17', 'BSA');",
+    )
+    .unwrap();
+    drop(db);
+
+    let engine = world.engine();
+    assert_eq!(
+        engine.delivery_details(&key("New", 17)).unwrap(),
+        details("Budi", "BSA")
+    );
+    assert_eq!(
+        engine.delivery_details(&key("Old", 17)).unwrap(),
+        details("", "")
+    );
+    assert_eq!(
+        engine.delivery_details(&key("Other", 17)).unwrap(),
+        details("Wayan", ""),
+        "a folder that was never renamed is left alone"
+    );
+}

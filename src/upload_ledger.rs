@@ -429,6 +429,10 @@ impl UploadLedger {
                  LEFT JOIN delivery_couriers c
                      ON c.customer = p.customer AND c.delivery_date = u.delivery_date
                  WHERE u.namespace = 'customer'
+                   -- A folder renamed outside the app leaves its old name in
+                   -- customer_posts; only the name it is linked by now counts.
+                   AND NOT EXISTS (SELECT 1 FROM customer_links l
+                       WHERE l.post_id = p.post_id AND l.folder_name <> p.customer)
                    AND (m.staff IS NOT s.staff OR m.courier IS NOT c.courier)
                  ORDER BY p.customer, u.delivery_date",
             )
