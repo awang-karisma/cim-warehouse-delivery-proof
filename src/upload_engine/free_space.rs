@@ -27,6 +27,7 @@ use super::{DeliveryKey, EngineError, IdentityProblem, UploadEngine, plural};
 use crate::notice::{Notice, keys};
 use crate::proof_folder::DeliveryFolder;
 use crate::proof_forum::{CustomerPostId, FetchedMessage, MessageId};
+use crate::safe_fs::{is_real_dir, is_real_file};
 use crate::upload_ledger::UploadLedger;
 
 /// What freeing space on a Delivery would delete, before anything is checked
@@ -312,10 +313,7 @@ impl UploadEngine {
     fn is_real_delivery_folder(&self, folder: &DeliveryFolder) -> bool {
         let customer = self.proof_folder.join(&folder.customer);
         let expected = customer.join(folder.delivery_date.to_string());
-        let real_dir = |path: &Path| {
-            fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
-        };
-        folder.path == expected && real_dir(&customer) && real_dir(&expected)
+        folder.path == expected && is_real_dir(&customer) && is_real_dir(&expected)
     }
 }
 
@@ -348,9 +346,7 @@ fn content_hash(bytes: &[u8]) -> String {
 /// Deletes a verified photo, only if it is a plain file directly inside the
 /// Delivery Folder and still has the content hash that was verified.
 fn delete_unchanged(folder: &DeliveryFolder, photo: &CheckedPhoto) -> Result<(), KeptReason> {
-    if photo.path.parent() != Some(folder.path.as_path())
-        || !fs::symlink_metadata(&photo.path).is_ok_and(|m| m.file_type().is_file())
-    {
+    if photo.path.parent() != Some(folder.path.as_path()) || !is_real_file(&photo.path) {
         return Err(KeptReason::NotDeleted);
     }
     match fs::read(&photo.path) {

@@ -15,6 +15,7 @@ pub mod photo_organizer;
 mod photo_preparation;
 mod proof_folder;
 pub mod proof_forum;
+pub mod safe_fs;
 pub mod settings;
 pub mod setup_checks;
 pub mod thumbnail;

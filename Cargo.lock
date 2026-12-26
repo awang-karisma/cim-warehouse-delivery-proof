@@ -8168,6 +8168,7 @@ name = "warehouse-delivery-proof"
 version = "0.0.0"
 dependencies = [
  "dirs 7.0.0",
+ "dunce",
  "fluent-bundle",
  "fluent-syntax",
  "gpui-kit",

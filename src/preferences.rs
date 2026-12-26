@@ -148,15 +148,8 @@ impl Preferences {
     /// file first and renames it, so a crash never leaves a half-written file.
     pub fn save(&self, path: &Path) -> Result<(), SaveError> {
         let text = toml::to_string(self).map_err(|e| SaveError(io::Error::other(e)))?;
-        let write = || {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("toml.tmp");
-            std::fs::write(&tmp, text)?;
-            std::fs::rename(&tmp, path)
-        };
-        write().map_err(SaveError)
+        warehouse_delivery_proof::safe_fs::replace_file_atomically(path, text.as_bytes())
+            .map_err(SaveError)
     }
 }
 

@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 dirs = "7.0.0"
+# Canonical Windows paths as `C:\…`, not `\\?\C:\…` (src/safe_fs.rs). Pure Rust.
+dunce = "1.0.5"
 fluent-bundle = "0.16.0"
 gpui-kit = "=1.0.0"            # re-exports GPUI 0.3.0; never list gpui itself
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

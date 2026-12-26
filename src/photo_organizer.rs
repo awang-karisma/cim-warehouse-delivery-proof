@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 use jiff::civil::{Date, DateTime};
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::proof_forum::{CustomerPostId, ProofForum};
 use crate::upload_engine::normalize_customer;
 use crate::upload_ledger::{UploadLedger, UploadNamespace};
-use crate::{notice::Notice, proof_folder::is_photo, settings::Settings};
+use crate::{notice::Notice, proof_folder::is_photo, safe_fs, settings::Settings};
 
 pub struct IntakeReview {
     /// Paths relative to the configured Photo Intake Folder, sorted by path.
@@ -200,89 +199,20 @@ fn valid_customer(name: &str) -> bool {
         && !name.contains(['/', '\\', ':'])
 }
 
-fn reject_redirected_ancestors(path: &Path) -> io::Result<()> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let mut current = PathBuf::new();
-    for component in absolute.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err(io::Error::other("Parent components are not allowed"));
-        }
-        current.push(component.as_os_str());
-        // A Windows drive prefix is not a directory until the root follows.
-        // A verbatim prefix (`\\?\C:`, from canonicalize) already counts as
-        // rooted, but alone it names the volume device, not its root folder.
-        if matches!(component, std::path::Component::Prefix(_)) || !current.has_root() {
-            continue;
-        }
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(io::Error::other("Redirected directory"));
-            }
-            Ok(_) => (),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn ensure_directory(path: &Path) -> io::Result<()> {
-    match fs::create_dir(path) {
-        Ok(()) => (),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-        Err(error) => return Err(error),
-    }
-    let kind = fs::symlink_metadata(path)?.file_type();
-    if kind.is_symlink() || !kind.is_dir() {
-        return Err(io::Error::other("Redirected or invalid directory"));
-    }
-    Ok(())
-}
-
 fn checked_source(intake: &Intake, relative: &Path) -> io::Result<PathBuf> {
-    let mut path = intake.root.path.clone();
-    for component in relative.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(io::Error::other("Invalid intake path"));
-        };
-        path.push(name);
-        let kind = fs::symlink_metadata(&path)?.file_type();
-        if kind.is_symlink() {
-            return Err(io::Error::other("Redirected intake path"));
-        }
-        if kind.is_dir()
-            && intake
-                .exclude(&path)
-                .map_err(|notice| io::Error::other(notice.key))?
+    safe_fs::real_file_under(&intake.root.path, relative, |dir| {
+        if intake
+            .exclude(dir)
+            .map_err(|notice| io::Error::other(notice.key))?
         {
             return Err(io::Error::other("Photo is inside a managed output folder"));
         }
-    }
-    if !fs::symlink_metadata(&path)?.is_file() {
-        return Err(io::Error::other("Invalid intake photo"));
-    }
-    Ok(path)
+        Ok(())
+    })
 }
 
 fn checked_held_source(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let mut path = root.to_owned();
-    for component in relative.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(io::Error::other("Invalid held path"));
-        };
-        path.push(name);
-        if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            return Err(io::Error::other("Redirected held path"));
-        }
-    }
-    if !fs::symlink_metadata(&path)?.is_file() {
-        return Err(io::Error::other("Invalid held photo"));
-    }
-    Ok(path)
+    safe_fs::real_file_under(root, relative, |_| Ok(()))
 }
 
 #[cfg(windows)]
@@ -299,24 +229,6 @@ fn check_customer_case(root: &Path, customer: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn move_without_clobber(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::io::Write;
-    let mut source_file = fs::File::open(source)?;
-    let mut destination_file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    let copied = io::copy(&mut source_file, &mut destination_file)
-        .and_then(|_| destination_file.flush())
-        .and_then(|_| destination_file.sync_all());
-    drop(destination_file);
-    if let Err(error) = copied.and_then(|_| fs::remove_file(source)) {
-        let _ = fs::remove_file(destination);
-        return Err(error);
-    }
-    Ok(())
-}
-
 fn quarantine_destination(
     settings: &Settings,
     intake: &Intake,
@@ -324,7 +236,7 @@ fn quarantine_destination(
     relative: &Path,
 ) -> io::Result<PathBuf> {
     let folder = folder.ok_or_else(|| io::Error::other("Quarantine folder is not configured"))?;
-    reject_redirected_ancestors(folder)?;
+    safe_fs::reject_links_above(folder)?;
     fs::create_dir_all(folder)?;
     let current = Intake::new(settings, Directory::open(&intake.root.path)?)
         .map_err(|notice| io::Error::other(notice.key))?;
@@ -368,40 +280,10 @@ fn quarantine_destination(
     let parent = destination
         .parent()
         .ok_or_else(|| io::Error::other("Invalid photo path"))?;
-    reject_redirected_ancestors(parent)?;
+    safe_fs::reject_links_above(parent)?;
     fs::create_dir_all(parent)?;
-    reject_redirected_ancestors(parent)?;
+    safe_fs::reject_links_above(parent)?;
     Ok(destination)
-}
-
-fn file_hash(path: &Path) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
-}
-
-fn destination_matches(path: &Path, hash: &str) -> io::Result<bool> {
-    Ok(fs::symlink_metadata(path)?.file_type().is_file() && file_hash(path)? == hash)
-}
-
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::io::Read;
-    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
-    if a.metadata()?.len() != b.metadata()?.len() {
-        return Ok(false);
-    }
-    let (mut left, mut right) = ([0u8; 16384], [0u8; 16384]);
-    loop {
-        let n = a.read(&mut left)?;
-        if n == 0 {
-            return Ok(true);
-        }
-        b.read_exact(&mut right[..n])?;
-        if left[..n] != right[..n] {
-            return Ok(false);
-        }
-    }
 }
 
 impl OrganizationSession {
@@ -500,7 +382,7 @@ impl OrganizationSession {
             .holding_folder
             .as_deref()
             .ok_or("Photo Holding Folder is not configured")?;
-        reject_redirected_ancestors(folder).map_err(|e| e.to_string())?;
+        safe_fs::reject_links_above(folder).map_err(|e| e.to_string())?;
         let root = Directory::open(folder).map_err(|e| e.to_string())?.path;
         let records = held_photos(ledger).map_err(|e| e.to_string())?;
         let mut photos = Vec::new();
@@ -524,7 +406,7 @@ impl OrganizationSession {
                 )
                 .map_err(|e| e.to_string())?
                 .ok_or("Unknown held photo")?;
-            if file_hash(&source).map_err(|e| e.to_string())? != hash {
+            if safe_fs::file_hash(&source).map_err(|e| e.to_string())? != hash {
                 return Err("Held photo changed".into());
             }
             if hashes.insert(relative.clone(), hash).is_some() {
@@ -968,8 +850,8 @@ impl OrganizationSession {
             .intake_folder
             .as_ref()
             .ok_or("Photo Intake Folder is not configured")?;
-        reject_redirected_ancestors(intake).map_err(|error| error.to_string())?;
-        reject_redirected_ancestors(&settings.proof_folder).map_err(|error| error.to_string())?;
+        safe_fs::reject_links_above(intake).map_err(|error| error.to_string())?;
+        safe_fs::reject_links_above(&settings.proof_folder).map_err(|error| error.to_string())?;
         let root = Directory::open(intake).map_err(|error| error.to_string())?;
         let intake = Intake::new(settings, root).map_err(|notice| notice.key.to_string())?;
         intake
@@ -1021,7 +903,7 @@ impl OrganizationSession {
                         let Ok(source) = checked_source(&intake, &photo.path) else {
                             continue;
                         };
-                        if !file_hash(&source).is_ok_and(|hash| hash == operation.hash) {
+                        if !safe_fs::file_hash(&source).is_ok_and(|hash| hash == operation.hash) {
                             continue;
                         }
                     }
@@ -1030,7 +912,7 @@ impl OrganizationSession {
                         continue;
                     }
                     if let Ok(source) = checked_source(&intake, &photo.path)
-                        && let Ok(hash) = file_hash(&source)
+                        && let Ok(hash) = safe_fs::file_hash(&source)
                     {
                         self.accepted_moves
                             .insert(photo.path.clone(), AcceptedMove { destination, hash });
@@ -1055,17 +937,18 @@ impl OrganizationSession {
                 )?;
                 match checked_source(&intake, &duplicate.path) {
                     Ok(source) => {
-                        if file_hash(&source)? != duplicate.hash || !same_bytes(&source, &retained)?
+                        if safe_fs::file_hash(&source)? != duplicate.hash
+                            || !safe_fs::same_bytes(&source, &retained)?
                         {
                             return Err(io::Error::other(
                                 "Duplicate or retained photo changed since review",
                             ));
                         }
-                        move_without_clobber(&source, &destination)
+                        safe_fs::move_without_clobber(&source, &destination)
                     }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        if file_hash(&destination)? == duplicate.hash
-                            && same_bytes(&destination, &retained)?
+                        if safe_fs::file_hash(&destination)? == duplicate.hash
+                            && safe_fs::same_bytes(&destination, &retained)?
                         {
                             Ok(())
                         } else {
@@ -1109,7 +992,7 @@ impl OrganizationSession {
                             .ok_or_else(|| {
                                 io::Error::other("Photo Holding Folder is not configured")
                             })?;
-                    reject_redirected_ancestors(configured)?;
+                    safe_fs::reject_links_above(configured)?;
                     if Directory::open(configured)?.path != *root {
                         return Err(io::Error::other("Photo Holding Folder changed"));
                     }
@@ -1118,7 +1001,7 @@ impl OrganizationSession {
                         .get(&held.photo.path)
                         .ok_or_else(|| io::Error::other("Unknown held photo"))?;
                     let source = checked_held_source(root, &held.photo.path)?;
-                    if file_hash(&source)? != *hash {
+                    if safe_fs::file_hash(&source)? != *hash {
                         return Err(io::Error::other("Held photo changed"));
                     }
                     let reason = serde_json::to_string(&held.reason).map_err(io::Error::other)?;
@@ -1158,7 +1041,7 @@ impl OrganizationSession {
                 let reason = serde_json::to_string(&held.reason).map_err(io::Error::other)?;
                 match checked_source(&intake, &held.photo.path) {
                     Ok(source) => {
-                        let hash = file_hash(&source)?;
+                        let hash = safe_fs::file_hash(&source)?;
                         ledger.record_held_photo(
                             source_text,
                             destination_text,
@@ -1166,7 +1049,7 @@ impl OrganizationSession {
                             &hash,
                             false,
                         )?;
-                        move_without_clobber(&source, &destination)?;
+                        safe_fs::move_without_clobber(&source, &destination)?;
                         ledger.record_held_photo(
                             source_text,
                             destination_text,
@@ -1179,7 +1062,7 @@ impl OrganizationSession {
                         let hash = ledger
                             .held_photo_hash(source_text, destination_text, &reason)?
                             .ok_or(error)?;
-                        if file_hash(&destination)? != hash {
+                        if safe_fs::file_hash(&destination)? != hash {
                             return Err(io::Error::other("Held photo changed"));
                         }
                         ledger.record_held_photo(
@@ -1227,8 +1110,8 @@ impl OrganizationSession {
                     .map_err(|notice| io::Error::other(notice.key))?;
                 #[cfg(windows)]
                 check_customer_case(&settings.proof_folder, customer)?;
-                ensure_directory(&customer_dir)?;
-                ensure_directory(&delivery)?;
+                safe_fs::ensure_real_dir(&customer_dir)?;
+                safe_fs::ensure_real_dir(&delivery)?;
                 if let Some(id) = self.selected_posts.get(customer) {
                     let post = CustomerPostId(id.clone());
                     if ledger.customer_post(customer)?.as_ref() != Some(&post) {
@@ -1276,7 +1159,7 @@ impl OrganizationSession {
                                 settings.photo_intake.holding_folder.as_deref().ok_or_else(
                                     || io::Error::other("Photo Holding Folder is not configured"),
                                 )?;
-                            reject_redirected_ancestors(configured)?;
+                            safe_fs::reject_links_above(configured)?;
                             if Directory::open(configured)?.path != *root {
                                 return Err(io::Error::other("Photo Holding Folder changed"));
                             }
@@ -1286,14 +1169,14 @@ impl OrganizationSession {
                                 .ok_or_else(|| io::Error::other("Unknown held photo"))?;
                             match checked_held_source(root, &photo.path) {
                                 Ok(source) => {
-                                    if file_hash(&source)? != *hash {
+                                    if safe_fs::file_hash(&source)? != *hash {
                                         return Err(io::Error::other("Held photo changed"));
                                     }
-                                    move_without_clobber(&source, &destination)?;
+                                    safe_fs::move_without_clobber(&source, &destination)?;
                                 }
                                 Err(error)
                                     if error.kind() == io::ErrorKind::NotFound
-                                        && file_hash(&destination)
+                                        && safe_fs::file_hash(&destination)
                                             .is_ok_and(|actual| actual == *hash) => {}
                                 Err(error) => return Err(error),
                             }
@@ -1318,19 +1201,19 @@ impl OrganizationSession {
                             }
                             match checked_source(&intake, &photo.path) {
                                 Ok(source) => {
-                                    if file_hash(&source)? != operation.hash {
+                                    if safe_fs::file_hash(&source)? != operation.hash {
                                         return Err(io::Error::other(
                                             "Photo changed since move began",
                                         ));
                                     }
-                                    match move_without_clobber(&source, &destination) {
+                                    match safe_fs::move_without_clobber(&source, &destination) {
                                         Err(error)
                                             if error.kind() == io::ErrorKind::AlreadyExists
-                                                && destination_matches(
+                                                && safe_fs::is_real_file_with_hash(
                                                     &destination,
                                                     &operation.hash,
                                                 )?
-                                                && same_bytes(&source, &destination)? =>
+                                                && safe_fs::same_bytes(&source, &destination)? =>
                                         {
                                             fs::remove_file(source)
                                         }
@@ -1339,8 +1222,11 @@ impl OrganizationSession {
                                 }
                                 Err(error)
                                     if error.kind() == io::ErrorKind::NotFound
-                                        && destination_matches(&destination, &operation.hash)
-                                            .unwrap_or(false) =>
+                                        && safe_fs::is_real_file_with_hash(
+                                            &destination,
+                                            &operation.hash,
+                                        )
+                                        .unwrap_or(false) =>
                                 {
                                     Ok(())
                                 }
@@ -1585,7 +1471,7 @@ fn prospective_path(path: &Path) -> Result<PathBuf, Notice> {
             }
             _ => {
                 result.push(component.as_os_str());
-                match fs::canonicalize(&result) {
+                match safe_fs::canonicalize(&result) {
                     Ok(resolved) => result = resolved,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         if fs::symlink_metadata(&result)
@@ -1738,12 +1624,14 @@ pub fn scan_intake(settings: &Settings) -> Result<Option<IntakeReview>, Notice> 
     for photo in &photos {
         let source =
             checked_source(&intake, photo).map_err(|error| scan_error(&path.join(photo), error))?;
-        let hash = file_hash(&source).map_err(|error| scan_error(&source, error))?;
+        let hash = safe_fs::file_hash(&source).map_err(|error| scan_error(&source, error))?;
         let mut match_path = None;
         for retained in hashes.get(&hash).into_iter().flatten() {
             let retained_source = checked_source(&intake, retained)
                 .map_err(|error| scan_error(&path.join(retained), error))?;
-            if same_bytes(&source, &retained_source).map_err(|error| scan_error(&source, error))? {
+            if safe_fs::same_bytes(&source, &retained_source)
+                .map_err(|error| scan_error(&source, error))?
+            {
                 match_path = Some(retained.clone());
                 break;
             }
@@ -1827,7 +1715,7 @@ struct Directory {
 
 impl Directory {
     fn open(path: &Path) -> io::Result<Self> {
-        let path = fs::canonicalize(path)?;
+        let path = safe_fs::canonicalize(path)?;
         if !fs::metadata(&path)?.is_dir() {
             return Err(io::Error::from(io::ErrorKind::NotADirectory));
         }

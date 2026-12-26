@@ -214,7 +214,7 @@ fn overlap_with_case(first: &Path, second: &Path, ignore_case: bool) -> bool {
 
 fn normal_components(path: &Path, ignore_case: bool) -> Vec<String> {
     use std::path::Component;
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let resolved = crate::safe_fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let fold = |text: String| {
         if ignore_case {
             text.to_lowercase()
