@@ -1,3 +1,13 @@
+## [0.1.0-dev.8](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.7...v0.1.0-dev.8) (2026-12-26)
+
+### Features
+
+* **intake:** open a session photo full size with zoom ([11e0640](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/11e0640e4163123575f24db1d92427f3299ec69b))
+
+### Bug Fixes
+
+* **intake:** move held photos on Windows when the holding path is canonical ([622ad5f](https://github.com/awang-karisma/cim-warehouse-delivery-proof/commit/622ad5f4e652361b5f87bd3b3898b8d7b63a925b))
+
 ## [0.1.0-dev.7](https://github.com/awang-karisma/cim-warehouse-delivery-proof/compare/v0.1.0-dev.6...v0.1.0-dev.7) (2026-12-25)
 
 ### Features
