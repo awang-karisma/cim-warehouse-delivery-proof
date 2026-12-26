@@ -425,6 +425,17 @@ intake-warning-count = { $count ->
 intake-date-confirm = This date is right
 intake-thumbnail-failed = Can't be shown
 intake-held-empty = No held photos to review.
+preview-open = View full size (or double-click the photo)
+preview-position = { $index } of { $count }
+preview-previous = Previous photo (←)
+preview-next = Next photo (→)
+preview-zoom-in = Zoom in (+)
+preview-zoom-out = Zoom out (−)
+preview-fit = Fit
+preview-actual-size = Actual size (1)
+preview-close = Close
+preview-loading = Loading the photo…
+preview-hint = Ctrl + scroll to zoom, drag to move around, double-click for actual size. Esc closes.
 
 ## Supplier receipts
 supplier-receipts-heading = Supplier Receipts

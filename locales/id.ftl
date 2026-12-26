@@ -385,6 +385,17 @@ intake-warning-count = { $count } foto: { $warning }
 intake-date-confirm = Tanggal ini sudah benar
 intake-thumbnail-failed = Tidak bisa ditampilkan
 intake-held-empty = Tidak ada foto ditahan untuk ditinjau.
+preview-open = Lihat foto besar (atau klik dua kali foto)
+preview-position = { $index } dari { $count }
+preview-previous = Foto sebelumnya (←)
+preview-next = Foto berikutnya (→)
+preview-zoom-in = Perbesar (+)
+preview-zoom-out = Perkecil (−)
+preview-fit = Pas layar
+preview-actual-size = Ukuran asli (1)
+preview-close = Tutup
+preview-loading = Memuat foto…
+preview-hint = Ctrl + gulir untuk memperbesar atau memperkecil, seret untuk menggeser, klik dua kali untuk ukuran asli. Esc untuk menutup.
 
 ## Penerimaan Barang (foto tanda terima dari pemasok)
 supplier-receipts-heading = Penerimaan Barang

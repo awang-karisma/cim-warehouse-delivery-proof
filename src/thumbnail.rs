@@ -1,5 +1,7 @@
 //! Small previews of local photos, HEIC included, for the Photo Intake review.
 //!
+//! [`preview`] decodes a photo at full size (up to [`PREVIEW_SIDE`]) for the
+//! zoomable preview, so a document in the photo can be read.
 //! [`make`] decodes a photo the right way up and downscales it to a small
 //! JPEG. It is CPU-bound (a full-size phone photo takes a few hundred
 //! milliseconds), so callers run it off the UI thread. [`ThumbnailQueue`]
@@ -11,7 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use image::{DynamicImage, ImageDecoder, ImageReader};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 
 use crate::heic::{self, HeicError};
 
@@ -30,6 +33,23 @@ pub fn make(path: &Path, max_side: u32) -> Result<Vec<u8>, HeicError> {
         image
     };
     heic::encode_jpeg(&small)
+}
+
+/// The longest side of a full preview, in pixels. Every GPU the app runs on
+/// takes a 4096-pixel texture, and it keeps a phone photo's text sharp.
+pub const PREVIEW_SIDE: u32 = 4096;
+
+/// `path` decoded the right way up, as RGBA pixels, scaled down only when its
+/// longest side is over `max_side`. Unlike [`make`] it keeps the detail, for
+/// a zoomable preview. Blocking: run it off the UI thread.
+pub fn preview(path: &Path, max_side: u32) -> Result<RgbaImage, HeicError> {
+    let image = decode(path)?;
+    let image = if image.width() > max_side || image.height() > max_side {
+        image.resize(max_side, max_side, FilterType::Triangle)
+    } else {
+        image
+    };
+    Ok(image.into_rgba8())
 }
 
 fn decode(path: &Path) -> Result<DynamicImage, HeicError> {
@@ -210,10 +230,28 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_keeps_a_photo_at_full_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("IMG_2.jpg");
+        let photo = DynamicImage::new_rgb8(800, 400);
+        std::fs::write(&path, heic::encode_jpeg(&photo).unwrap()).unwrap();
+        let image = preview(&path, PREVIEW_SIDE).unwrap();
+        assert_eq!(image.dimensions(), (800, 400));
+    }
+
+    #[test]
+    fn a_preview_of_a_huge_photo_is_scaled_to_the_limit() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sample.heic");
+        let image = preview(&sample, 200).unwrap();
+        assert_eq!(image.dimensions(), (200, 150));
+    }
+
+    #[test]
     fn a_broken_photo_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("broken.jpg");
         std::fs::write(&path, b"not a photo").unwrap();
         assert!(make(&path, THUMBNAIL_SIDE).is_err());
+        assert!(preview(&path, PREVIEW_SIDE).is_err());
     }
 }

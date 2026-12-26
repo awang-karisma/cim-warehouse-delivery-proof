@@ -3,7 +3,8 @@
 //! Groups beside the selected group's editor. What a row says, its status
 //! and which group is selected are in [`crate::photo_review`]; the organizer
 //! operations are [`OrganizationSession`]'s. Thumbnails are made off the UI
-//! thread by [`thumbnail::make`] and kept in memory for the session.
+//! thread by [`thumbnail::make`] and kept in memory for the session; a photo
+//! opens full size and zoomable in [`PhotoPreview`] over the review.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ use warehouse_delivery_proof::thumbnail::{self, ThumbnailQueue, ThumbnailState};
 use warehouse_delivery_proof::upload_ledger::UploadLedger;
 
 use crate::i18n::{self, Message};
+use crate::photo_preview_view::{ClosePreview, PhotoPreview};
 use crate::photo_review::{self, GroupRow, GroupStatus};
 use crate::severity::Severity;
 use crate::shell::Translate;
@@ -192,6 +194,15 @@ pub(crate) struct PhotoOrganizerView {
     list_focus: FocusHandle,
     list_scroll: ScrollHandle,
     thumbnails: ThumbnailQueue<Arc<Image>>,
+    /// The open photo preview, for the group and shape it was opened on.
+    preview: Option<OpenPreview>,
+}
+
+struct OpenPreview {
+    view: Entity<PhotoPreview>,
+    group: usize,
+    shape: u64,
+    _subscription: Subscription,
 }
 
 impl PhotoOrganizerView {
@@ -246,6 +257,7 @@ impl PhotoOrganizerView {
             list_focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
             thumbnails: ThumbnailQueue::new(),
+            preview: None,
         }
     }
 
@@ -965,6 +977,53 @@ impl PhotoOrganizerView {
         cx.notify();
     }
 
+    /// Opens photo `photo` of the selected group full size, over the review.
+    fn open_preview(&mut self, photo: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(session)) = &self.review else {
+            return;
+        };
+        let Some(group) = session.groups.get(self.selected) else {
+            return;
+        };
+        let photos: Vec<PathBuf> = group
+            .photos
+            .iter()
+            .filter_map(|photo| self.photo_path(session, &photo.path))
+            .collect();
+        if photos.len() != group.photos.len() {
+            return;
+        }
+        let view = cx.new(|cx| PhotoPreview::new(photos, photo, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, |this, _, _: &ClosePreview, window, cx| {
+                this.preview = None;
+                window.focus(&this.list_focus, cx);
+                cx.notify();
+            });
+        self.preview = Some(OpenPreview {
+            view,
+            group: self.selected,
+            shape: self.shape,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Closes the preview once its group is no longer the one shown.
+    fn drop_stale_preview(
+        &mut self,
+        in_session: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stale = self.preview.as_ref().is_some_and(|open| {
+            !in_session || open.group != self.selected || open.shape != self.shape
+        });
+        if stale && let Some(open) = self.preview.take() {
+            open.view.update(cx, |preview, _| preview.release(window));
+        }
+    }
+
     fn split_here(&mut self, cx: &mut Context<Self>) {
         let Some(at) = photo_review::split_point(&self.picked) else {
             return;
@@ -1432,7 +1491,14 @@ impl PhotoOrganizerView {
             .border_color(if picked { primary } else { transparent_black() })
             .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .on_click(cx.listener(move |view, _, _, cx| view.toggle_photo(index, cx)))
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                // A double-click's first click toggled the photo; its second
+                // undoes that and opens the preview instead.
+                view.toggle_photo(index, cx);
+                if event.click_count() >= 2 {
+                    view.open_preview(index, window, cx);
+                }
+            }))
             .child(picture)
             .when(!caption.is_empty(), |tile| {
                 tile.child(
@@ -1464,6 +1530,20 @@ impl PhotoOrganizerView {
                         .on_click(cx.listener(move |view, _, _, cx| view.toggle_photo(index, cx))),
                 ),
             )
+            .when(path.is_some(), |tile| {
+                tile.child(
+                    div().absolute().bottom_1().left_1().child(
+                        Button::new(("intake-preview", index))
+                            .xsmall()
+                            .icon(Icon::new(IconName::Search))
+                            .tooltip(cx.t("preview-open"))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                cx.stop_propagation();
+                                view.open_preview(index, window, cx);
+                            })),
+                    ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1973,6 +2053,7 @@ impl Render for PhotoOrganizerView {
         let in_session = !self.held_menu
             && matches!(&self.review, Some(Ok(session))
                 if !session.groups.is_empty() || self.final_review);
+        self.drop_stale_preview(in_session && !self.busy && !self.final_review, window, cx);
         let border = cx.theme().border;
         let notices =
             v_flex()
@@ -2051,7 +2132,11 @@ impl Render for PhotoOrganizerView {
         };
         v_flex()
             .size_full()
+            .relative()
             .child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .when_some(self.preview.as_ref(), |page, open| {
+                page.child(div().absolute().inset_0().child(open.view.clone()))
+            })
     }
 }
