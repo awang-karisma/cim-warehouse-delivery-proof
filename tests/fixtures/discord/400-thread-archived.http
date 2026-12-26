@@ -1,0 +1,6 @@
+# Discord's answer to editing a message in an archived forum post, as the
+# live test server gave it. Ids are made up.
+HTTP/2 400
+content-type: application/json
+
+{"message": "Thread is archived", "code": 50083}

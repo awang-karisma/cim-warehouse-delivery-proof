@@ -1,0 +1,10 @@
+# Migrations shipped in a release from `main`, with the SHA-256 of their text
+# (carriage returns removed). Never edit a migration listed here: add a new one.
+# `scripts/release-migrations.sh` appends the unreleased ones; run it on `dev`
+# right before merging into `main`.
+0001_upload_ledger.sql dd120097932d98802ea18c3554ae14a2d75b957cb1682815838a46f5eabf66c6
+0002_customer_identity.sql b1c2abd0236ade9943d4753735c449dad7c82d8720d0f0cf129904fe17155dcb
+0003_delivery_staff.sql d2e0e405e38e0f0ba40352a0adb81b634c1de20b22e56129a12b44564562a949
+0004_held_photos.sql 5473b784c36dc0d7d0b62cd465e6a6976f566ed26c3571d91082c0cc1db48dfd
+0005_customer_rename.sql 7037db6cb5a3a0d54326cfaa73164745690e5735e0027fae5f8fd1c1d3d23d86
+0006_supplier_receipts.sql d1afefb2145613d86ede8e29bfaf2007b6d7c4badccca4a3bef538934d9d8abc

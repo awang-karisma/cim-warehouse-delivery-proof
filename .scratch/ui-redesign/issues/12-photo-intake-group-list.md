@@ -1,0 +1,32 @@
+# 12: Photo Intake review as a group list beside an editor
+
+**What to build:** The Foto Masuk review becomes layout A from the prototype (`examples/photo_intake_review.rs` on the `prototype/photo-intake-review` branch). A list of Photo Review Groups sits on the left, and the selected group's editor on the right. Each group shows real thumbnails, HEIC included, made off the UI thread.
+
+**Blocked by:** 08 (it moves the Photo Intake Folder settings off the Foto Masuk page, in the same file)
+
+**Status:** ready-for-human
+
+- [x] The review in `src/photo_organizer_view.rs` shows a list of Photo Review Groups about 270 px wide. Each row shows the time range, Customer (or "belum ada Pelanggan"), date, photo count, Responsible Staff and a status `Tag` (Siap, Peringatan, Belum lengkap).
+- [x] Selecting a group shows its editor beside the list: a Customer `Combobox`, a `DatePicker`, a Responsible Staff `Select`, that group's warnings, and its thumbnail grid.
+- [x] The arrow keys move through the group list, and the first group that isn't ready is selected when the review opens.
+- [x] Photos can be selected in the grid; "Pindahkan ke ▾" moves them to another group, and "Pisahkan di sini" and "Gabung dengan grup berikutnya" split and merge, using the existing organizer operations unchanged.
+- [x] Thumbnails are real for every photo, HEIC included (`src/heic.rs`, as `src/deliveries/gallery_view.rs` does), made off the UI thread, downscaled, kept in memory, and shown as they're ready, so the window never freezes.
+- [x] The steps, blockers and session controls (`session_steps`, `session_blockers`, `session_controls`) stay reachable above or beside the list. The Held Photos review (`open_held_review`) still works from Perlu Perhatian.
+- [x] The list's row summary and status, and the selection rules, are plain functions with unit tests.
+- [x] Every new piece of UI text exists in both catalogs.
+- [x] Checked in the real window at 1366 × 768 with a temp Photo Intake Folder of real JPEG and HEIC photos.
+
+## Comments
+
+- Built in `src/photo_organizer_view.rs` (`PhotoOrganizerView`): `review_page` lays out the steps on top, `group_list` (270 px) beside `group_editor`, and the session's own controls at the bottom (`session_buttons`, plus "Staf untuk semua grup" for `set_session_staff`). `final_review_section` replaces the list while the final review is shown. Blockers and session results (`session_blockers`, `session_results`) sit under the group list. Foto Masuk now lays itself out like the archive pages (`Page::PhotoIntake` in `src/shell/main_window.rs`), so the list and the photo grid scroll on their own.
+- Row text, status and selection rules are plain functions in `src/photo_review.rs` with unit tests: `group_row`/`group_status` (Siap, Peringatan, Belum lengkap), `initial_selection`, `step_selection`, `split_point`, `selection_after_split` (the new second half is selected, as in the prototype), `selection_after_merge`, `move_plan`/`selection_after_move` (the group the photos went to is selected) and `hold_plan`. Peringatan means photos with warnings whose date isn't confirmed yet; the editor offers "Tanggal ini sudah benar" for that (`confirm_date`).
+- The organizer operations are used unchanged. Two read-only accessors were added to `OrganizationSession`: `date_needs_review` (the same rule final review blocks on, tested in `tests/photo_organizer.rs`) and `holding_root` (where a held review's photos are, for their thumbnails).
+- Thumbnails: `warehouse_delivery_proof::thumbnail::make` decodes HEIC through `heic::decode` and other photos with their EXIF Orientation, downscales to 240 px and encodes a small JPEG. `ThumbnailQueue` (unit-tested) hands out the selected group's photos first, three at a time, on the background executor, keeps finished ones in memory for the session and drops results from before a new session. `src/deliveries/gallery_view.rs` shows Discord's bytes and was left as it is.
+- Responsible Staff is a searchable `Combobox` (as in the prototype), not a `Select`: a `Select` can't take a name nobody used before. Its footer adds the typed name. The Customer `Combobox` footer creates the typed name as a new Customer after refreshing the Proof Forum catalog, which replaces the old "Periksa Pelanggan yang mirip" then "Buat Pelanggan baru" pair. Similar names show as a warning, and the matching Customer Posts as link buttons (`link_post`). The footer reads the typed text only on click, because GPUI Kit renders the footer while the picker is being updated.
+- Checked in the real window on Linux at 1366 × 768, with the fake Proof Forum and a temp Photo Intake Folder of 20 JPEG and 2 HEIC photos, in Indonesian and English. Checked: the first unready group selected on open; arrow keys; real JPEG and HEIC thumbnails appearing as they were made; Customer pick and create; staff for every group; split, move through "Pindahkan ke ▾" and merge, each keeping a sensible selection; confirming the date of a warned photo; final review and confirmation into Delivery Folders; Perlu Perhatian → "Buka tinjauan foto ditahan" → a held review with its thumbnails from the Photo Holding Folder.
+- Left for a person: on the office Windows PC, check HEIC thumbnails (libheif from the vcpkg DLLs) and the window's speed with a real phone dump of a few hundred photos. With a live bot, check "Buat Pelanggan baru" against the real Proof Forum, where it refreshes the catalog before creating. The maintainer should also confirm the Staff `Combobox` choice above.
+- Linux real-window check, 2026-12-25 (continued), at 1366 × 768 against the live test bot and test server, a temp Photo Intake Folder of 20 JPEG and 2 HEIC photos plus a copy of one JPEG, and a local, uncommitted stand-in for the credential store:
+  - "Buat Pelanggan baru dari nama yang diketik" against the real Proof Forum refreshed the catalog first (the live list loaded, including old `bk-test-…` posts), then created the Customer; its post was created on the first upload with the typed title.
+  - The group list, editor, real JPEG and HEIC thumbnails (one rotated by `irot`), split, merge, move, staff for every group and a held group all worked in Indonesian and English, light and dark. Long Customer names end in "…" in the group list.
+  - Finding: after scrolling the blockers below the group list, its heading slides under the last group row.
+  - Still left: HEIC thumbnails and speed on the office Windows PC with a real phone dump, and the Staff `Combobox` decision.

@@ -1,0 +1,12 @@
+# Recorded from discord.com on 2026-12-18: GET /guilds/<test server id>/bans?limit=1
+# by the test bot, which lacks Ban Members. Cookies, Cloudflare and reporting
+# headers removed.
+HTTP/2 403
+content-type: application/json
+x-ratelimit-bucket: bc4e4edcf33ddd9fbee23404519b6c9a
+x-ratelimit-limit: 1000
+x-ratelimit-remaining: 999
+x-ratelimit-reset: 1797549697.959
+x-ratelimit-reset-after: 0.001
+
+{"message": "Missing Permissions", "code": 50013}
