@@ -212,7 +212,10 @@ fn reject_redirected_ancestors(path: &Path) -> io::Result<()> {
             return Err(io::Error::other("Parent components are not allowed"));
         }
         current.push(component.as_os_str());
-        if !current.has_root() {
+        // A Windows drive prefix is not a directory until the root follows.
+        // A verbatim prefix (`\\?\C:`, from canonicalize) already counts as
+        // rooted, but alone it names the volume device, not its root folder.
+        if matches!(component, std::path::Component::Prefix(_)) || !current.has_root() {
             continue;
         }
         match fs::symlink_metadata(&current) {

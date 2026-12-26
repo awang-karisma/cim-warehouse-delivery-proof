@@ -564,6 +564,43 @@ fn confirmation_preserves_duplicate_and_held_photos_with_reasons() {
 }
 
 #[test]
+fn holds_photos_beside_an_assigned_group_in_a_canonical_holding_folder() {
+    use warehouse_delivery_proof::upload_ledger::UploadLedger;
+    let (temp, mut settings) = fixture();
+    let intake = temp.path().join("intake");
+    let holding = temp.path().join("holding");
+    fs::create_dir(&holding).unwrap();
+    // Windows canonicalization gives these paths a verbatim drive prefix,
+    // which the holding move also derives from the opened holding folder.
+    settings.photo_intake.holding_folder = Some(fs::canonicalize(&holding).unwrap());
+    settings.photo_intake.duplicates_folder = None;
+    file(&intake, "20260101_100000.jpg");
+    fs::write(intake.join("later.jpg"), b"held").unwrap();
+    let mut session = photo_organizer::OrganizationSession::new(
+        photo_organizer::scan_intake(&settings).unwrap().unwrap(),
+        vec!["Customer".into()],
+    );
+    session.select_customer(0, "Customer").unwrap();
+    session.hold_photo(1, 0).unwrap();
+    let mut ledger = UploadLedger::open(&temp.path().join("ledger.sqlite3")).unwrap();
+    let result = session
+        .confirm_with_forum(
+            &settings,
+            &mut ledger,
+            &warehouse_delivery_proof::proof_forum::fake::FakeProofForum::new(),
+        )
+        .unwrap();
+    assert!(result.failures.is_empty(), "{:?}", result.failures);
+    assert!(
+        temp.path()
+            .join("proof/Customer/2026-01-01/20260101_100000.jpg")
+            .is_file()
+    );
+    assert_eq!(fs::read(holding.join("later.jpg")).unwrap(), b"held");
+    assert!(!intake.join("later.jpg").exists());
+}
+
+#[test]
 fn selected_held_photos_resume_cancel_and_retry_without_losing_others() {
     use warehouse_delivery_proof::upload_ledger::UploadLedger;
     let (temp, mut settings) = fixture();
